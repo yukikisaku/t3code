@@ -64,6 +64,7 @@ import {
   toSubagentElapsedInput,
 } from "./threadSubagentsPanel.logic";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
+import { shouldSkipSideChatDeleteConfirm } from "../../fork/forkShortcuts";
 
 export function SubagentPaneHeader(props: {
   readonly title: string;
@@ -238,7 +239,8 @@ export default function SideThreadPane(props: {
 
   const deleteSideChat = async () => {
     if (!canOperate || shell === null || deleting) return;
-    if (confirmThreadDelete) {
+    // フォーク: Ctrl+Shift+W から押したときは確認を飛ばす。
+    if (confirmThreadDelete && !shouldSkipSideChatDeleteConfirm()) {
       const api = readLocalApi();
       if (!api) return;
       const confirmed = await settlePromise(() =>
@@ -400,6 +402,7 @@ export default function SideThreadPane(props: {
             variant="ghost"
             size="icon-xs"
             aria-label={gt`Delete side chat`}
+            data-fork-delete-side-chat
             disabled={!canOperate || shell === null || deleting}
             onClick={() => void deleteSideChat()}
           >
