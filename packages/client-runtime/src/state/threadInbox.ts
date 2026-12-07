@@ -58,7 +58,7 @@ export function asLaunchingThread<T extends EnvironmentThreadShell>(thread: T): 
 
 type InboxThreadInput = Pick<
   EnvironmentThreadShell,
-  "id" | "environmentId" | "createdAt" | "unsettledAt" | "latestRun"
+  "id" | "environmentId" | "createdAt" | "unsettledAt" | "latestRun" | "sideChatRun"
 > &
   Partial<
     Pick<EnvironmentThreadShell, "activeOrderKey" | "activeOrderAt" | "archivedAt" | "group">
@@ -72,6 +72,9 @@ function inboxThreadSortKey(thread: InboxThreadInput, observedReturnAt?: number)
     toSortableTimestamp(thread.unsettledAt ?? undefined) ?? 0,
     toSortableTimestamp(thread.latestRun?.requestedAt ?? undefined) ?? 0,
     toSortableTimestamp(thread.latestRun?.completedAt ?? undefined) ?? 0,
+    // フォーク: サイドチャットへの送信・完了でも親を上へ上げる。
+    toSortableTimestamp(thread.sideChatRun?.requestedAt ?? undefined) ?? 0,
+    toSortableTimestamp(thread.sideChatRun?.completedAt ?? undefined) ?? 0,
   );
   // The tracker drops an observed return when it sees a later move, so one still here is newer
   // than the move. Comparing it to the stamp would mix two clocks.
@@ -130,7 +133,7 @@ export function sortInboxThreadsByReturn<T extends InboxThreadInput>(
 
 type WorkingSortInput = Pick<
   EnvironmentThreadShell,
-  "id" | "environmentId" | "createdAt" | "latestRun" | "latestUserAuthoredMessageAt"
+  "id" | "environmentId" | "createdAt" | "latestRun" | "latestUserAuthoredMessageAt" | "sideChatRun"
 >;
 
 export function sortWorkingThreadsBySend<T extends WorkingSortInput>(threads: readonly T[]): T[] {
@@ -144,6 +147,8 @@ export function sortWorkingThreadsBySend<T extends WorkingSortInput>(threads: re
             ? thread.latestRun?.requestedAt
             : thread.latestUserAuthoredMessageAt) ?? undefined,
         ) ?? 0,
+        // フォーク: サイドチャットへの送信でも親を上へ上げる。
+        toSortableTimestamp(thread.sideChatRun?.requestedAt ?? undefined) ?? 0,
       ),
     ]),
   );

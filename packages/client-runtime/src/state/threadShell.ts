@@ -30,6 +30,7 @@ import { hiddenThreadKeys, NO_HIDDEN_THREADS } from "./threadTagFilter.ts";
 import { type EnvironmentCatalogState, enabledEnvironmentIds } from "./connections.ts";
 import type { EnvironmentConnectionPhase } from "../connection/presentation.ts";
 import type { EnvironmentShellState } from "./shell.ts";
+import { markSideChatParents, workingSideChatParents } from "./forkSideChatParents.ts";
 import {
   arrayElementsEqual,
   parseProjectRefCollectionKey,
@@ -467,14 +468,17 @@ export function createEnvironmentThreadShellAtoms(input: {
   const environmentThreadsAtom = Atom.family((environmentId: EnvironmentId) =>
     Atom.make((get): ReadonlyArray<OrchestrationV2ThreadShell> => {
       const threads = get(input.snapshotAtom(environmentId))?.threads ?? EMPTY_THREADS;
-      if (get(input.threadGroupsEnabledAtom(environmentId))) return threads;
-      if (!threads.some((thread) => thread.group)) return threads;
-      return threads.map((thread) => {
-        if (!thread.group) return thread;
-        let copy = ungrouped.get(thread);
-        if (!copy) ungrouped.set(thread, (copy = { ...thread, group: null }));
-        return copy;
-      });
+      const normalized =
+        get(input.threadGroupsEnabledAtom(environmentId)) || !threads.some((thread) => thread.group)
+          ? threads
+          : threads.map((thread) => {
+              if (!thread.group) return thread;
+              let copy = ungrouped.get(thread);
+              if (!copy) ungrouped.set(thread, (copy = { ...thread, group: null }));
+              return copy;
+            });
+      // フォーク: サイドチャットを持つ親に、最新のサイドチャットを持たせる。
+      return markSideChatParents(normalized);
     }).pipe(Atom.withLabel(`environment-threads:${environmentId}`)),
   );
 
@@ -494,6 +498,14 @@ export function createEnvironmentThreadShellAtoms(input: {
         ) {
           next.add(threadKey(parent));
         }
+      }
+      // フォーク: 作業中のサイドチャットの親も、ここに入れて Working にする。
+      for (const parent of workingSideChatParents(
+        environmentId,
+        get(environmentThreadsAtom(environmentId)),
+        delegatedChildIsWorking,
+      )) {
+        next.add(threadKey(parent));
       }
     }
     if (

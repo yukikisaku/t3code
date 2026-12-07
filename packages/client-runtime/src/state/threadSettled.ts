@@ -503,9 +503,17 @@ export function isThreadWokeUnseen(input: {
  */
 export function hasUnseenRunFailure(
   thread: Pick<EnvironmentThreadShell, "latestRun"> & {
+    readonly sideChatRun?: EnvironmentThreadShell["sideChatRun"];
     readonly lastVisitedAt?: string | null | undefined;
   },
 ): boolean {
+  // フォーク: 最新のサイドチャットの未読の失敗も親の失敗として扱う。
+  if (
+    thread.sideChatRun &&
+    hasUnseenRunFailure({ latestRun: thread.sideChatRun, lastVisitedAt: thread.lastVisitedAt })
+  ) {
+    return true;
+  }
   const run = thread.latestRun;
   if (run?.status !== "failed") return false;
   if (!thread.lastVisitedAt) return true;
