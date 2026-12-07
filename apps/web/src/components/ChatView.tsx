@@ -351,6 +351,7 @@ import { getTriggerDisplayModelName } from "./chat/providerIconUtils";
 import { resolveScrollToEndClearance } from "./composerFooterLayout";
 import { ChatHeader } from "./chat/ChatHeader";
 import { useSideChat } from "./chat/useSideChat";
+import { setForkSideChatOpener } from "../fork/forkShortcuts";
 import { sideThreadComposer, sideThreadKindOf } from "@t3tools/client-runtime/side-thread";
 import { useOpenSurfaceInMainView } from "../hooks/useOpenSurfaceInMainView";
 import { useRemoteOpenState } from "~/remoteOpen";
@@ -3263,6 +3264,13 @@ export default function ChatView(props: ChatViewProps) {
     (citation: AssistantCitation) =>
       void sideChat.openDraft(formatAssistantCitationForComposer(citation)),
   );
+  // フォーク: Ctrl+S でサイドチャットを開けるよう、本体の会話の open を登録する。
+  const forkSideChatEnabled = !embedded && sideChat.available && sideChatDisabledReason === null;
+  useEffect(() => {
+    if (embedded) return;
+    setForkSideChatOpener({ open: openSideChatStable, enabled: forkSideChatEnabled });
+    return () => setForkSideChatOpener(null);
+  }, [embedded, forkSideChatEnabled, openSideChatStable]);
   const openSurfaceInMainView = useOpenSurfaceInMainView(activeThreadRef);
   const sendSideChatStable = useStableCallback(sideChat.open);
   const { onConfirmRevertStable, onForkFromRunStable, onRevertTimelineTurnStable } =

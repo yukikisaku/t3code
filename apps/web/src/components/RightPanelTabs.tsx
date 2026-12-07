@@ -1162,6 +1162,7 @@ function RightPanelTab(
                 }
               }}
               className="cursor-pointer flex min-w-0 items-center before:absolute before:inset-0 before:-z-10 before:rounded-md"
+              data-fork-tab-activate
               aria-pressed={props.active || props.selected}
               aria-label={
                 sideChatState === null
