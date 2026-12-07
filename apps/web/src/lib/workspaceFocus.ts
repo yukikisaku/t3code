@@ -431,7 +431,15 @@ export function startWorkspaceFocus(router: AnyRouter): () => void {
       const next = state.byThreadKey[threadKey];
       const before = previous.byThreadKey[threadKey];
       if (next?.isOpen && (!before?.isOpen || next.activeSurfaceId !== before.activeSurfaceId))
-        requestWorkspaceFocus({ area: "panel" });
+        // フォーク: サイドチャットを開いたときは、推測ではなく入力欄を名指しでピントの移し先にする。
+        requestWorkspaceFocus(
+          next.activeSurfaceId?.startsWith("thread:")
+            ? {
+                area: "panel",
+                selector: '[data-side-chat-pane] [data-testid="composer-editor"]',
+              }
+            : { area: "panel" },
+        );
     }
   });
   const stopRoute = router.subscribe("onResolved", ({ fromLocation, toLocation }) => {
