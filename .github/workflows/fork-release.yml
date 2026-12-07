@@ -1,0 +1,231 @@
+name: Fork release
+
+# フォーク版のデスクトップアプリをビルドし、GitHub Release として公開する。
+# fork-oss（~/.claude/skills/fork-oss）の `build` が、バージョンを決めてこのワークフローを起動する。
+# アプリ内のアップデートは GITHUB_REPOSITORY（このフォーク）のリリースを取りに行く。
+# 署名しないので、Windows は SmartScreen の警告が出る。Mac は仮の署名（ad hoc）になり、アプリ内の
+# アップデートが使えないので、fork-oss の `install` で入れ直す。
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "アプリのバージョン（例: 0.1.1401）"
+        required: true
+        type: string
+
+concurrency:
+  group: fork-release
+  cancel-in-progress: false
+
+permissions:
+  actions: read
+  contents: read
+
+jobs:
+  config:
+    name: Resolve config
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      ref: ${{ steps.resolve.outputs.ref }}
+      clerk_publishable_key: ${{ steps.resolve.outputs.clerk_publishable_key }}
+      clerk_jwt_template: ${{ steps.resolve.outputs.clerk_jwt_template }}
+      clerk_cli_oauth_client_id: ${{ steps.resolve.outputs.clerk_cli_oauth_client_id }}
+      relay_url: ${{ steps.resolve.outputs.relay_url }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          sparse-checkout: .env.example
+          sparse-checkout-cone-mode: false
+
+      # T3 Connect（リモート接続・モバイル）の公開設定。公式の本番と同じ値が .env.example にある。
+      - id: resolve
+        name: Resolve T3 Connect public config
+        shell: bash
+        run: |
+          set -euo pipefail
+          value() { sed -n "s|^T3CODE_$1=||p" .env.example; }
+          {
+            echo "ref=$(git rev-parse HEAD)"
+            echo "clerk_publishable_key=$(value CLERK_PUBLISHABLE_KEY)"
+            echo "clerk_jwt_template=$(value CLERK_JWT_TEMPLATE)"
+            echo "clerk_cli_oauth_client_id=$(value CLERK_CLI_OAUTH_CLIENT_ID)"
+            echo "relay_url=$(value RELAY_URL)"
+          } >> "$GITHUB_OUTPUT"
+
+  build_bundle:
+    name: Build JS bundle
+    needs: [config]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    env:
+      T3CODE_CLERK_PUBLISHABLE_KEY: ${{ needs.config.outputs.clerk_publishable_key }}
+      T3CODE_CLERK_JWT_TEMPLATE: ${{ needs.config.outputs.clerk_jwt_template }}
+      T3CODE_CLERK_CLI_OAUTH_CLIENT_ID: ${{ needs.config.outputs.clerk_cli_oauth_client_id }}
+      T3CODE_RELAY_URL: ${{ needs.config.outputs.relay_url }}
+      T3CODE_TELEMETRY_CHANNEL: dev
+    steps:
+      - name: Checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          ref: ${{ needs.config.outputs.ref }}
+          sparse-checkout: |
+            /*
+            !/.repos/
+          sparse-checkout-cone-mode: false
+
+      - name: Setup dependencies
+        uses: ./.github/actions/setup-ci-deps
+        with:
+          install-args: --filter=t3... --filter=@t3tools/web... --filter=@t3tools/desktop... --filter=@t3tools/scripts...
+
+      - name: Align package versions to release version
+        run: node scripts/update-release-package-versions.ts "${{ inputs.version }}"
+
+      - name: Build JS bundle
+        run: vp run build:desktop:bundle
+
+      - name: Stage web asset manifest
+        shell: bash
+        run: |
+          manifest=apps/server/dist/client/.vite/manifest.json
+          if [[ -f "$manifest" ]]; then
+            cp "$manifest" apps/server/dist/client/vite-manifest.release.json
+          fi
+
+      - name: Upload JS bundle
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: js-bundle
+          path: |
+            apps/server/dist
+            apps/desktop/dist-electron
+          if-no-files-found: error
+          retention-days: 1
+
+  desktop_linux_x64:
+    name: Desktop Linux x64
+    needs: [config, build_bundle]
+    uses: ./.github/workflows/release-desktop.yml
+    with:
+      version: ${{ inputs.version }}
+      ref: ${{ needs.config.outputs.ref }}
+      release_channel: stable
+      relay_client_tracing: false
+      clerk_publishable_key: ${{ needs.config.outputs.clerk_publishable_key }}
+      clerk_jwt_template: ${{ needs.config.outputs.clerk_jwt_template }}
+      clerk_cli_oauth_client_id: ${{ needs.config.outputs.clerk_cli_oauth_client_id }}
+      relay_url: ${{ needs.config.outputs.relay_url }}
+      label: Linux x64
+      runner: ubuntu-24.04
+      platform: linux
+      target: AppImage
+      arch: x64
+      rust_target: x86_64-unknown-linux-gnu
+      resource_key: linux-x64
+      cli_archive: true
+      launch_check: true
+
+  # Windows も公式と同じく Linux でパッケージし、ネイティブの確認だけ Windows で行う。
+  # WSL 用に、同じ実行の Linux の CLI アーカイブを待って同梱する。
+  desktop_win_x64:
+    name: Desktop Windows x64
+    needs: [config, build_bundle]
+    uses: ./.github/workflows/release-desktop.yml
+    with:
+      version: ${{ inputs.version }}
+      ref: ${{ needs.config.outputs.ref }}
+      release_channel: stable
+      relay_client_tracing: false
+      clerk_publishable_key: ${{ needs.config.outputs.clerk_publishable_key }}
+      clerk_jwt_template: ${{ needs.config.outputs.clerk_jwt_template }}
+      clerk_cli_oauth_client_id: ${{ needs.config.outputs.clerk_cli_oauth_client_id }}
+      relay_url: ${{ needs.config.outputs.relay_url }}
+      label: Windows x64
+      runner: ubuntu-24.04
+      verify_runner: windows-2025
+      platform: win
+      target: nsis
+      arch: x64
+      rust_target: x86_64-pc-windows-msvc
+      resource_key: win32-x64
+      cli_archive: true
+
+  desktop_mac_arm64:
+    name: Desktop macOS arm64
+    needs: [config, build_bundle]
+    uses: ./.github/workflows/release-desktop.yml
+    with:
+      version: ${{ inputs.version }}
+      ref: ${{ needs.config.outputs.ref }}
+      release_channel: stable
+      relay_client_tracing: false
+      clerk_publishable_key: ${{ needs.config.outputs.clerk_publishable_key }}
+      clerk_jwt_template: ${{ needs.config.outputs.clerk_jwt_template }}
+      clerk_cli_oauth_client_id: ${{ needs.config.outputs.clerk_cli_oauth_client_id }}
+      relay_url: ${{ needs.config.outputs.relay_url }}
+      label: macOS arm64
+      # Apple Speech の補助をビルドするのに Xcode 26 が要る。
+      runner: macos-26
+      platform: mac
+      target: dmg
+      arch: arm64
+      rust_target: aarch64-apple-darwin
+      resource_key: darwin-arm64
+      cli_archive: true
+      launch_check: true
+
+  release:
+    name: Publish GitHub Release
+    needs: [config, desktop_linux_x64, desktop_win_x64, desktop_mac_arm64]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: write
+    steps:
+      - name: Download desktop artifacts
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: desktop-*
+          merge-multiple: true
+          path: release-assets
+
+      - name: Download CLI archives
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: cli-*
+          merge-multiple: true
+          path: release-assets
+
+      # 公式は x64 と arm64 のマニフェストを結合して latest.yml にする。ここは x64 だけなので名前を戻す。
+      - name: Prepare release assets
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd release-assets
+          rm -f builder-debug.yml
+          # Mac は署名がなくアプリ内の更新に失敗するので、更新の案内が出ないようマニフェストを置かない。
+          rm -f *-mac*.yml
+          for manifest in *-win-x64.yml; do
+            mv "$manifest" "${manifest%-win-x64.yml}.yml"
+          done
+          shopt -s nullglob
+          sha256sum t3-*.tar.gz t3-*.zip > SHA256SUMS
+          ls -la
+
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          VERSION: ${{ inputs.version }}
+          REF: ${{ needs.config.outputs.ref }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          gh release create "v$VERSION" release-assets/* \
+            --target "$REF" \
+            --title "T3 Code (fork) v$VERSION" \
+            --notes "フォーク版のビルド（コミット $REF）。" \
+            --latest
