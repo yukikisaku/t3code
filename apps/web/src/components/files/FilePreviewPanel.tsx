@@ -152,6 +152,10 @@ import {
   setProjectFileQueryData,
   useProjectFileQuery,
 } from "./projectFilesQueryState";
+import { startFileScrollMemory } from "../../fork/fileScrollMemory";
+
+// フォーク: ファイルの表示が作り直されても、スクロール位置を戻す。
+startFileScrollMemory();
 
 const NO_FILE_REVISION_ATOM = Atom.make(null);
 
