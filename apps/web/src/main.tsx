@@ -11,9 +11,12 @@ import { startAppServices } from "./appInit";
 import { AppRoot } from "./AppRoot";
 import { whenLocaleReady } from "./i18n/runtime";
 import { chunkLoadState } from "./lib/chunkReloadGuard";
+import { startForkShortcuts } from "./fork/forkShortcuts";
 
 const stopTrackingKeyboardLayout = trackKeyboardLayout();
 import.meta.hot?.dispose(stopTrackingKeyboardLayout);
+const stopForkShortcuts = startForkShortcuts();
+import.meta.hot?.dispose(stopForkShortcuts);
 
 const router = startAppServices();
 
