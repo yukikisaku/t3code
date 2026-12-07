@@ -308,8 +308,9 @@ interface PanelTerminalObservation {
   readonly snapshotId: string | symbol;
 }
 
+// 記録の無いスレッドは右パネルを開いた状態で始める。
 const EMPTY_THREAD_STATE: ThreadRightPanelState = {
-  isOpen: false,
+  isOpen: true,
   activeSurfaceId: null,
   surfaces: [],
 };
@@ -489,8 +490,9 @@ const updateThreadStateMap = (
 ): Record<string, ThreadRightPanelState> => {
   const current = byThreadKey[threadKey] ?? EMPTY_THREAD_STATE;
   const next = updater(current);
+  // 初期値が「開く」なので、消して良いのは「開いていて空」の記録。「閉じていて空」は残し、閉じたことを覚える。
   if (
-    !next.isOpen &&
+    next.isOpen &&
     next.activeSurfaceId === null &&
     next.surfaces.length === 0 &&
     !next.dismissedDeviceSurfaceIds?.length &&
