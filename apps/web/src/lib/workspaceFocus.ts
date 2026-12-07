@@ -454,7 +454,16 @@ export function startWorkspaceFocus(router: AnyRouter): () => void {
         // The panel of a thread in its own window is in that window.
         const threadRef = parseScopedThreadKey(threadKey);
         const view = threadRef ? threadPopoutWindow(threadRef) : undefined;
-        requestWorkspaceFocus({ area: "panel" }, view?.document);
+        // フォーク: サイドチャットを開いたときは、推測ではなく入力欄を名指しでピントの移し先にする。
+        requestWorkspaceFocus(
+          next.activeSurfaceId?.startsWith("thread:")
+            ? {
+                area: "panel",
+                selector: '[data-side-chat-pane] [data-testid="composer-editor"]',
+              }
+            : { area: "panel" },
+          view?.document,
+        );
       }
     }
   });
