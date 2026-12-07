@@ -21,6 +21,7 @@ import { delegatedChildIsWorking, presentThreadShell, threadRuntimeIsActive } fr
 import { hiddenThreadKeys, NO_HIDDEN_THREADS } from "./threadTagFilter.ts";
 import { type EnvironmentCatalogState, enabledEnvironmentIds } from "./connections.ts";
 import type { EnvironmentConnectionPhase } from "../connection/presentation.ts";
+import { markSideChatParents, workingSideChatParents } from "./forkSideChatParents.ts";
 import {
   arrayElementsEqual,
   parseProjectRefCollectionKey,
@@ -396,8 +397,9 @@ export function createEnvironmentThreadShellAtoms(input: {
 
   const environmentThreadsAtom = Atom.family((environmentId: EnvironmentId) =>
     Atom.make(
+      // フォーク: サイドチャットを持つ親に、最新のサイドチャットを持たせる。
       (get): ReadonlyArray<OrchestrationV2ThreadShell> =>
-        get(input.snapshotAtom(environmentId))?.threads ?? EMPTY_THREADS,
+        markSideChatParents(get(input.snapshotAtom(environmentId))?.threads ?? EMPTY_THREADS),
     ).pipe(Atom.withLabel(`environment-threads:${environmentId}`)),
   );
 
@@ -417,6 +419,14 @@ export function createEnvironmentThreadShellAtoms(input: {
         ) {
           next.add(threadKey(parent));
         }
+      }
+      // フォーク: 作業中のサイドチャットの親も、ここに入れて Working にする。
+      for (const parent of workingSideChatParents(
+        environmentId,
+        get(environmentThreadsAtom(environmentId)),
+        delegatedChildIsWorking,
+      )) {
+        next.add(threadKey(parent));
       }
     }
     if (

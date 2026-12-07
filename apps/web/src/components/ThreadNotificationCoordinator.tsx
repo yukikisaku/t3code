@@ -5,7 +5,7 @@ import {
   type PendingSubagentRequest,
   presentThreadShell,
 } from "@t3tools/client-runtime/state/models";
-import { isShownUnderParent } from "@t3tools/client-runtime/state/threads";
+import { isShownUnderParent, markSideChatParents } from "@t3tools/client-runtime/state/threads";
 import type { AnyRouter } from "@tanstack/react-router";
 import { parseThreadKey, threadKey } from "@t3tools/client-runtime/state/entities";
 import type { EnvironmentId, OrchestrationV2ThreadShell, ThreadId } from "@t3tools/contracts";
@@ -262,6 +262,20 @@ export function startThreadNotifications(
     }
   };
 
+  // フォーク: 通知の判定に使う親のシェルだけ、サイドチャットの実行のほうが新しければ
+  // latestRun をそれに差し替える。通知を押すと親の会話を開く。
+  const runTime = (
+    run:
+      | { requestedAt?: string | null; startedAt?: string | null; completedAt?: string | null }
+      | null
+      | undefined,
+  ) => Date.parse(run?.requestedAt ?? run?.startedAt ?? run?.completedAt ?? "") || 0;
+  const preferNewerSideChatRun = <T extends ReturnType<typeof presentThreadShell>>(thread: T): T =>
+    thread.sideChatRun &&
+    (!thread.latestRun || runTime(thread.sideChatRun) > runTime(thread.latestRun))
+      ? { ...thread, latestRun: thread.sideChatRun }
+      : thread;
+
   const observeThreads = (
     environmentId: EnvironmentId,
     entry: WatchedEnvironment,
@@ -275,7 +289,8 @@ export function startThreadNotifications(
     );
     const delegatedUnderParent = registry.get(environmentThreadShells.delegatedUnderParentAtom);
     const changed: Array<[NotificationState | undefined, NotificationState]> = [];
-    for (const rawThread of threads) {
+    // フォーク: サイドチャットを持つ親に、最新のサイドチャットを持たせる（通知を親で出すため）。
+    for (const rawThread of markSideChatParents(threads)) {
       if (
         isShownUnderParent(
           { environmentId, threadId: rawThread.id },
@@ -295,7 +310,9 @@ export function startThreadNotifications(
         next.set(rawThread.id, prior);
         continue;
       }
-      const thread = presentThreadShell(environmentId, rawThread, subagentRequest);
+      const thread = preferNewerSideChatRun(
+        presentThreadShell(environmentId, rawThread, subagentRequest),
+      );
       let status = resolveThreadListStatus(thread);
       if (status === "ready" && thread.latestRun?.status === "failed") status = "failed";
       const needsAttention =

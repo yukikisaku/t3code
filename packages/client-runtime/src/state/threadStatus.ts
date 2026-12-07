@@ -30,12 +30,20 @@ export type ThreadListStatusInput = Pick<
 };
 
 export type ThreadUnseenCompletionInput = Pick<EnvironmentThreadShell, "latestRun"> & {
+  readonly sideChatRun?: EnvironmentThreadShell["sideChatRun"];
   readonly lastVisitedAt?: string | null | undefined;
 };
 
 export type ThreadListRowStatusInput = ThreadListStatusInput & ThreadUnseenCompletionInput;
 
 export function hasUnseenCompletion(thread: ThreadUnseenCompletionInput): boolean {
+  // フォーク: 最新のサイドチャットの実行が既読より後に終わっていても Done にする。
+  if (
+    thread.sideChatRun &&
+    hasUnseenCompletion({ latestRun: thread.sideChatRun, lastVisitedAt: thread.lastVisitedAt })
+  ) {
+    return true;
+  }
   const completedAt = thread.latestRun?.completedAt;
   if (!completedAt) return false;
   if (thread.latestRun?.status === "interrupted" || thread.latestRun?.status === "cancelled") {

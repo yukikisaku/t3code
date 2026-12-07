@@ -3266,6 +3266,7 @@ export default function ChatView(props: ChatViewProps) {
   );
   // フォーク: Ctrl+S でサイドチャットを開けるよう、本体の会話の open を登録する。
   const forkSideChatEnabled = !embedded && sideChat.available && sideChatDisabledReason === null;
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- フォークのキーボード操作の登録先に、マウント中だけ open を置く
   useEffect(() => {
     if (embedded) return;
     setForkSideChatOpener({ open: openSideChatStable, enabled: forkSideChatEnabled });

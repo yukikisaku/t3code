@@ -23,6 +23,7 @@ import type { M } from "gt-i18n";
 
 import { formatSubagentDisplayTitle } from "./subagentDisplay.ts";
 import type { EnvironmentConnectionPhase } from "../connection/presentation.ts";
+import { latestSideChatOf } from "./forkSideChatParents.ts";
 
 export interface EnvironmentProject extends OrchestrationProjectShell {
   readonly environmentId: EnvironmentId;
@@ -186,6 +187,8 @@ export interface EnvironmentThreadShell {
   readonly connectionPhase?: EnvironmentConnectionPhase | undefined;
   /** A task it delegated to a linked environment is at work while it has no state of its own. */
   readonly remoteWorking?: boolean | undefined;
+  /** フォーク: 最新のサイドチャットの実行。Done・Failed・並び順・通知が親の実行と合わせて見る。 */
+  readonly sideChatRun?: ThreadRunSummary | null | undefined;
   readonly id: ThreadId;
   readonly projectId: ProjectId;
   readonly title: string;
@@ -318,6 +321,16 @@ export function scopeProject(
 
 export type PendingSubagentRequest = "approval" | "user_input";
 
+function forkSideChatRunField(
+  environmentId: EnvironmentId,
+  thread: OrchestrationV2ThreadShell,
+): { readonly sideChatRun?: ThreadRunSummary | null } {
+  const sideChat = latestSideChatOf(thread);
+  return sideChat === undefined
+    ? {}
+    : { sideChatRun: presentThreadShell(environmentId, sideChat).latestRun };
+}
+
 export function presentThreadShell(
   environmentId: EnvironmentId,
   thread: OrchestrationV2ThreadShell,
@@ -372,6 +385,7 @@ export function presentThreadShell(
     workflowRun: thread.workflowRun ?? null,
     activeProviderThreadId: thread.activeProviderThreadId,
     latestRun,
+    ...forkSideChatRunField(environmentId, thread),
     runtime,
     blockedOnThreadWait: thread.blockedOnThreadWait ?? false,
     latestUserMessageAt: nullableIso(thread.latestUserMessageAt),
