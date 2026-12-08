@@ -52,6 +52,7 @@ export class ForkRewriteAssistantResponseError extends Schema.TaggedError<ForkRe
       "rewrite_failed",
     ]),
     detail: Schema.String,
+    cause: Schema.optional(Schema.Defect()),
   },
 ) {
   override get message(): string {

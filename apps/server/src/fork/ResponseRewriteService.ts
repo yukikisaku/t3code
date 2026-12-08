@@ -23,18 +23,16 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
-import { ClaudeAgentSdkQueryRunner } from "../orchestration-v2/Adapters/ClaudeAdapterV2.ts";
-import { CodexAppServerClientFactory } from "../orchestration-v2/Adapters/CodexAdapterV2.ts";
-import { EventSinkV2 } from "../orchestration-v2/EventSink.ts";
-import { ProjectionStoreV2 } from "../orchestration-v2/ProjectionStore.ts";
-import { ProjectStoreV2 } from "../orchestration-v2/ProjectStore.ts";
-import { ProviderSessionManagerV2 } from "../orchestration-v2/ProviderSessionManager.ts";
-import { ThreadCommandExecutor } from "../orchestration-v2/ThreadCommandExecutor.ts";
+import * as ClaudeAdapterV2 from "../orchestration-v2/Adapters/ClaudeAdapterV2.ts";
+import * as CodexAdapterV2 from "../orchestration-v2/Adapters/CodexAdapterV2.ts";
+import * as EventSink from "../orchestration-v2/EventSink.ts";
+import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
+import * as ProjectStore from "../orchestration-v2/ProjectStore.ts";
+import * as ProviderSessionManager from "../orchestration-v2/ProviderSessionManager.ts";
+import * as ThreadCommandExecutor from "../orchestration-v2/ThreadCommandExecutor.ts";
 import * as Settings from "../serverSettings.ts";
-import {
-  AntigravityRewriteRuntimeFactory,
-  runAntigravityOneShotRewrite,
-} from "./antigravityResponseRewrite.ts";
+import * as ActiveRewriteTracker from "./ActiveRewriteTracker.ts";
+import * as AntigravityResponseRewrite from "./antigravityResponseRewrite.ts";
 import { rewriteClaudeTranscriptFile, runClaudeForkedRewrite } from "./claudeResponseRewrite.ts";
 import {
   initializeCodexRewriteClient,
@@ -55,594 +53,592 @@ const DEV_REPLAY_INSTANCE_ID = ProviderInstanceId.make("devReplay");
 const isForkRewriteError = Schema.is(ForkRewriteAssistantResponseError);
 const decodeCodexSettings = Schema.decodeUnknownEffect(CodexSettings);
 
-export interface ResponseRewriteServiceShape {
-  readonly rewriteAssistantResponse: (
-    input: ForkRewriteAssistantResponseInput,
-  ) => Effect.Effect<ForkRewriteAssistantResponseResult, ForkRewriteAssistantResponseError>;
-}
+type ProviderHistoryCommit = Effect.Effect<{
+  readonly mode: "native" | "fallback";
+  readonly needsFreshSession: boolean;
+  readonly fallbackReason?: string | undefined;
+}>;
 
 export class ResponseRewriteService extends Context.Service<
   ResponseRewriteService,
-  ResponseRewriteServiceShape
->()("t3/fork/ResponseRewriteService") {
-  static readonly layer = Layer.effect(
-    ResponseRewriteService,
-    Effect.gen(function* () {
-      const projectionStore = yield* ProjectionStoreV2;
-      const projectStore = yield* ProjectStoreV2;
-      const eventSink = yield* EventSinkV2;
-      const threadCommands = yield* ThreadCommandExecutor;
-      const providerSessions = yield* ProviderSessionManagerV2;
-      const idAllocator = yield* IdAllocator.IdAllocatorV2;
-      const serverSettings = yield* Settings.ServerSettingsService;
-      const claudeQueryRunner = yield* ClaudeAgentSdkQueryRunner;
-      const codexClientFactory = yield* CodexAppServerClientFactory;
-      const antigravityRuntimeFactory = yield* AntigravityRewriteRuntimeFactory;
-      const fileSystem = yield* FileSystem.FileSystem;
-      const path = yield* Path.Path;
-      const hostHomeDir = yield* HostProcess.HomeDirectory;
-      const hostEnv = yield* HostProcess.Environment;
+  {
+    readonly isRewriting: (threadId: ThreadId) => boolean;
+    readonly rewriteAssistantResponse: (
+      input: ForkRewriteAssistantResponseInput,
+    ) => Effect.Effect<ForkRewriteAssistantResponseResult, ForkRewriteAssistantResponseError>;
+  }
+>()("t3/fork/ResponseRewriteService") {}
 
-      const activeRewrites = new Set<ThreadId>();
+const make = Effect.gen(function* () {
+  const projectionStore = yield* ProjectionStore.ProjectionStoreV2;
+  const projectStore = yield* ProjectStore.ProjectStoreV2;
+  const eventSink = yield* EventSink.EventSinkV2;
+  const threadCommands = yield* ThreadCommandExecutor.ThreadCommandExecutor;
+  const providerSessions = yield* ProviderSessionManager.ProviderSessionManagerV2;
+  const idAllocator = yield* IdAllocator.IdAllocatorV2;
+  const serverSettings = yield* Settings.ServerSettingsService;
+  const claudeQueryRunner = yield* ClaudeAdapterV2.ClaudeAgentSdkQueryRunner;
+  const codexClientFactory = yield* CodexAdapterV2.CodexAppServerClientFactory;
+  const antigravityRuntimeFactory =
+    yield* AntigravityResponseRewrite.AntigravityRewriteRuntimeFactory;
+  const fileSystem = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const hostHomeDir = yield* HostProcess.HomeDirectory;
+  const hostEnv = yield* HostProcess.Environment;
+  const activeRewrites = yield* ActiveRewriteTracker.ActiveRewriteTracker;
 
-      const isThreadBusy = (projection: OrchestrationV2ThreadProjection): boolean =>
-        projection.runs.some(
-          (run) =>
-            run.status === "preparing" ||
-            run.status === "queued" ||
-            run.status === "starting" ||
-            run.status === "running" ||
-            run.status === "waiting",
-        );
+  const isRewriting = (threadId: ThreadId): boolean => activeRewrites.isRewriting(threadId);
 
-      const resolveRewriteTarget = (
-        projection: OrchestrationV2ThreadProjection,
-        messageId: ForkRewriteAssistantResponseInput["messageId"],
-      ):
-        | {
-            readonly ok: true;
-            readonly latestRun: OrchestrationV2Run;
-            readonly message: OrchestrationV2ConversationMessage | undefined;
-            readonly turnItem: Extract<
-              OrchestrationV2TurnItem,
-              { readonly type: "assistant_message" }
-            >;
-            readonly providerThread: OrchestrationV2ProviderThread;
-          }
-        | {
-            readonly ok: false;
-            readonly error: ForkRewriteAssistantResponseError;
-          } => {
-        if (isThreadBusy(projection)) {
-          return {
-            ok: false,
-            error: new ForkRewriteAssistantResponseError({
-              code: "thread_busy",
-              detail: "スレッドが実行中のため、回答を書き直せません。",
-            }),
-          };
-        }
+  const isThreadBusy = (projection: OrchestrationV2ThreadProjection): boolean =>
+    projection.runs.some(
+      (run) =>
+        run.status === "preparing" ||
+        run.status === "queued" ||
+        run.status === "starting" ||
+        run.status === "running" ||
+        run.status === "waiting",
+    );
 
-        const latestRun = [...projection.runs]
-          .filter((run) => run.status !== "rolled_back")
-          .sort((a, b) => b.ordinal - a.ordinal)[0];
-        if (latestRun === undefined) {
-          return {
-            ok: false,
-            error: new ForkRewriteAssistantResponseError({
-              code: "not_latest_turn",
-              detail: "書き直し対象のターンが見つかりませんでした。",
-            }),
-          };
-        }
-
-        const assistantItems = projection.turnItems
-          .filter(
-            (
-              item,
-            ): item is Extract<OrchestrationV2TurnItem, { readonly type: "assistant_message" }> =>
-              item.type === "assistant_message" &&
-              item.runId === latestRun.id &&
-              item.status === "completed" &&
-              item.text.trim().length > 0,
-          )
-          .sort((a, b) => a.ordinal - b.ordinal);
-        const latestAssistantItem = assistantItems[assistantItems.length - 1];
-        if (latestAssistantItem === undefined || latestAssistantItem.messageId !== messageId) {
-          return {
-            ok: false,
-            error: new ForkRewriteAssistantResponseError({
-              code: "not_latest_turn",
-              detail: "直近のターンの回答だけが書き直し対象です。",
-            }),
-          };
-        }
-
-        const message = projection.messages.find(
-          (candidate) => candidate.id === messageId && candidate.role === "assistant",
-        );
-
-        const providerThread =
-          projection.providerThreads.find(
-            (candidate) => candidate.id === latestRun.providerThreadId,
-          ) ??
-          projection.providerThreads.find(
-            (candidate) => candidate.id === projection.thread.activeProviderThreadId,
-          );
-        if (providerThread === undefined) {
-          return {
-            ok: false,
-            error: new ForkRewriteAssistantResponseError({
-              code: "rewrite_failed",
-              detail: "対象のプロバイダースレッドが見つかりませんでした。",
-            }),
-          };
-        }
-
-        return {
-          ok: true,
-          latestRun,
-          message,
-          turnItem: latestAssistantItem,
-          providerThread,
-        };
+  const resolveRewriteTarget = (
+    projection: OrchestrationV2ThreadProjection,
+    messageId: ForkRewriteAssistantResponseInput["messageId"],
+  ):
+    | {
+        readonly ok: true;
+        readonly latestRun: OrchestrationV2Run;
+        readonly message: OrchestrationV2ConversationMessage | undefined;
+        readonly turnItem: Extract<OrchestrationV2TurnItem, { readonly type: "assistant_message" }>;
+        readonly providerThread: OrchestrationV2ProviderThread;
+      }
+    | {
+        readonly ok: false;
+        readonly error: ForkRewriteAssistantResponseError;
+      } => {
+    if (isThreadBusy(projection)) {
+      return {
+        ok: false,
+        error: new ForkRewriteAssistantResponseError({
+          code: "thread_busy",
+          detail: "スレッドが実行中のため、回答を書き直せません。",
+        }),
       };
+    }
 
-      const resolveThreadCwd = Effect.fn("ResponseRewriteService.resolveThreadCwd")(function* (
-        projection: OrchestrationV2ThreadProjection,
-      ) {
-        const project = yield* projectStore
-          .get(projection.thread.projectId)
-          .pipe(Effect.orElseSucceed(() => Option.none()));
-        return (
-          projection.thread.worktreePath ??
-          (Option.isSome(project) ? project.value.workspaceRoot : hostHomeDir)
-        );
-      });
+    const latestRun = [...projection.runs]
+      .filter((run) => run.status !== "rolled_back")
+      .sort((a, b) => b.ordinal - a.ordinal)[0];
+    if (latestRun === undefined) {
+      return {
+        ok: false,
+        error: new ForkRewriteAssistantResponseError({
+          code: "not_latest_turn",
+          detail: "書き直し対象のターンが見つかりませんでした。",
+        }),
+      };
+    }
 
-      const releaseLiveSession = (providerThread: OrchestrationV2ProviderThread) =>
-        providerThread.providerSessionId === null
-          ? Effect.void
-          : providerSessions
-              .release({
-                providerSessionId: providerThread.providerSessionId,
-                reason: "manual_shutdown",
-                detail: "fork-rewrite",
-              })
-              .pipe(Effect.ignore);
+    const assistantItems = projection.turnItems
+      .filter(
+        (item): item is Extract<OrchestrationV2TurnItem, { readonly type: "assistant_message" }> =>
+          item.type === "assistant_message" &&
+          item.runId === latestRun.id &&
+          item.status === "completed" &&
+          item.text.trim().length > 0,
+      )
+      .sort((a, b) => a.ordinal - b.ordinal);
+    const latestAssistantItem = assistantItems[assistantItems.length - 1];
+    if (latestAssistantItem === undefined || latestAssistantItem.messageId !== messageId) {
+      return {
+        ok: false,
+        error: new ForkRewriteAssistantResponseError({
+          code: "not_latest_turn",
+          detail: "直近のターンの回答だけが書き直し対象です。",
+        }),
+      };
+    }
 
-      const rewriteAssistantResponse = Effect.fn("ResponseRewriteService.rewriteAssistantResponse")(
-        function* (input: ForkRewriteAssistantResponseInput) {
-          if (activeRewrites.has(input.threadId)) {
-            return yield* new ForkRewriteAssistantResponseError({
-              code: "thread_busy",
-              detail: "このスレッドではすでに書き直し処理を実行中です。",
-            });
+    const message = projection.messages.find(
+      (candidate) => candidate.id === messageId && candidate.role === "assistant",
+    );
+
+    const providerThread =
+      projection.providerThreads.find((candidate) => candidate.id === latestRun.providerThreadId) ??
+      projection.providerThreads.find(
+        (candidate) => candidate.id === projection.thread.activeProviderThreadId,
+      );
+    if (providerThread === undefined) {
+      return {
+        ok: false,
+        error: new ForkRewriteAssistantResponseError({
+          code: "rewrite_failed",
+          detail: "対象のプロバイダースレッドが見つかりませんでした。",
+        }),
+      };
+    }
+
+    return {
+      ok: true,
+      latestRun,
+      message,
+      turnItem: latestAssistantItem,
+      providerThread,
+    };
+  };
+
+  const resolveThreadCwd = Effect.fn("ResponseRewriteService.resolveThreadCwd")(function* (
+    projection: OrchestrationV2ThreadProjection,
+  ) {
+    const project = yield* projectStore
+      .get(projection.thread.projectId)
+      .pipe(Effect.orElseSucceed(() => Option.none()));
+    return (
+      projection.thread.worktreePath ??
+      (Option.isSome(project) ? project.value.workspaceRoot : hostHomeDir)
+    );
+  });
+
+  const releaseLiveSession = (providerThread: OrchestrationV2ProviderThread) =>
+    providerThread.providerSessionId === null
+      ? Effect.void
+      : providerSessions
+          .release({
+            providerSessionId: providerThread.providerSessionId,
+            reason: "manual_shutdown",
+            detail: "fork-rewrite",
+          })
+          .pipe(Effect.ignore);
+
+  const rewriteAssistantResponse = Effect.fn("ResponseRewriteService.rewriteAssistantResponse")(
+    function* (input: ForkRewriteAssistantResponseInput) {
+      if (!activeRewrites.tryBegin(input.threadId)) {
+        return yield* new ForkRewriteAssistantResponseError({
+          code: "thread_busy",
+          detail: "このスレッドではすでに書き直し処理を実行中です。",
+        });
+      }
+
+      return yield* Effect.scoped(
+        Effect.gen(function* () {
+          const projection = yield* projectionStore.getThreadProjection(input.threadId).pipe(
+            Effect.mapError(
+              (cause) =>
+                new ForkRewriteAssistantResponseError({
+                  code: "thread_not_found",
+                  detail: "対象のスレッドが見つかりませんでした。",
+                  cause,
+                }),
+            ),
+          );
+
+          const resolved = resolveRewriteTarget(projection, input.messageId);
+          if (!resolved.ok) {
+            return yield* resolved.error;
           }
-          activeRewrites.add(input.threadId);
 
-          return yield* Effect.gen(function* () {
-            const projection = yield* projectionStore.getThreadProjection(input.threadId).pipe(
+          const { latestRun, message, turnItem, providerThread } = resolved;
+          const originalText = message?.text ?? turnItem.text;
+          const instruction = resolveRewriteInstruction(input.instruction, input.selection);
+          const model = latestRun.modelSelection.model ?? projection.thread.modelSelection.model;
+
+          let rewrittenCandidate: string;
+          let commitProviderHistory: (finalText: string) => ProviderHistoryCommit = () =>
+            Effect.succeed({
+              mode: "native" as const,
+              needsFreshSession: false,
+            });
+
+          if (providerThread.providerInstanceId === DEV_REPLAY_INSTANCE_ID) {
+            if (input.selection) {
+              const span = locateSelectionSpan(originalText, input.selection);
+              if (span === null) {
+                return yield* new ForkRewriteAssistantResponseError({
+                  code: "validation_failed",
+                  detail: "選んだ範囲を元の回答の中で特定できませんでした。",
+                });
+              }
+              const before = originalText.slice(0, span.start);
+              const after = originalText.slice(span.end);
+              rewrittenCandidate = `${before}[Rewritten: ${instruction}] ${input.selection.text}${after}`;
+            } else {
+              rewrittenCandidate = `[Rewritten: ${instruction}] ${originalText}`;
+            }
+          } else if (providerThread.driver === CLAUDE_DRIVER) {
+            const nativeThreadId = providerThread.nativeThreadRef?.nativeId;
+            if (!nativeThreadId) {
+              return yield* new ForkRewriteAssistantResponseError({
+                code: "rewrite_failed",
+                detail: "ClaudeのセッションIDが見つかりませんでした。",
+              });
+            }
+
+            const cwd = yield* resolveThreadCwd(projection);
+            const settings = yield* serverSettings.getSettings.pipe(Effect.option);
+            const instanceConfig =
+              settings._tag === "Some"
+                ? (settings.value.providerInstances[providerThread.providerInstanceId]?.config as
+                    | Record<string, unknown>
+                    | undefined)
+                : undefined;
+            const homePath =
+              typeof instanceConfig?.homePath === "string" &&
+              instanceConfig.homePath.trim().length > 0
+                ? instanceConfig.homePath.trim()
+                : undefined;
+            const claudeEnv: NodeJS.ProcessEnv = {
+              ...hostEnv,
+              ...(homePath ? { CLAUDE_CONFIG_DIR: homePath } : {}),
+            };
+
+            yield* releaseLiveSession(providerThread);
+
+            const prompt = buildRewritePrompt({
+              originalText,
+              selection: input.selection,
+              instruction,
+            });
+
+            rewrittenCandidate = yield* runClaudeForkedRewrite({
+              queryRunner: claudeQueryRunner,
+              sourceNativeThreadId: nativeThreadId,
+              model,
+              cwd,
+              environment: claudeEnv,
+              homeDir: hostHomeDir,
+              threadId: input.threadId,
+              providerSessionId:
+                providerThread.providerSessionId ??
+                (projection.thread.activeProviderThreadId as never),
+              prompt,
+            }).pipe(
+              Effect.provideService(FileSystem.FileSystem, fileSystem),
+              Effect.provideService(Path.Path, path),
               Effect.mapError(
-                () =>
+                (cause) =>
                   new ForkRewriteAssistantResponseError({
-                    code: "thread_not_found",
-                    detail: "対象のスレッドが見つかりませんでした。",
+                    code: "rewrite_failed",
+                    detail: "Claudeの書き直し処理に失敗しました。",
+                    cause,
                   }),
               ),
             );
 
-            const resolved = resolveRewriteTarget(projection, input.messageId);
-            if (!resolved.ok) {
-              return yield* resolved.error;
-            }
-
-            const { latestRun, message, turnItem, providerThread } = resolved;
-            const originalText = message?.text ?? turnItem.text;
-            const instruction = resolveRewriteInstruction(input.instruction, input.selection);
-            const model = latestRun.modelSelection.model ?? projection.thread.modelSelection.model;
-
-            let rewrittenCandidate: string;
-            let mode: "native" | "fallback" = "native";
-            let needsFreshSession = false;
-            let fallbackReason: string | undefined;
-
-            if (providerThread.providerInstanceId === DEV_REPLAY_INSTANCE_ID) {
-              if (input.selection) {
-                const span = locateSelectionSpan(originalText, input.selection);
-                if (span === null) {
-                  return yield* new ForkRewriteAssistantResponseError({
-                    code: "validation_failed",
-                    detail: "選んだ範囲を元の回答の中で特定できませんでした。",
-                  });
-                }
-                const before = originalText.slice(0, span.start);
-                const after = originalText.slice(span.end);
-                rewrittenCandidate = `${before}[Rewritten: ${instruction}] ${input.selection.text}${after}`;
-              } else {
-                rewrittenCandidate = `[Rewritten: ${instruction}] ${originalText}`;
-              }
-            } else if (providerThread.driver === CLAUDE_DRIVER) {
-              const nativeThreadId = providerThread.nativeThreadRef?.nativeId;
-              if (!nativeThreadId) {
-                return yield* new ForkRewriteAssistantResponseError({
-                  code: "rewrite_failed",
-                  detail: "ClaudeのセッションIDが見つかりませんでした。",
-                });
-              }
-
-              const cwd = yield* resolveThreadCwd(projection);
-              const settings = yield* serverSettings.getSettings.pipe(Effect.option);
-              const instanceConfig =
-                settings._tag === "Some"
-                  ? (settings.value.providerInstances[providerThread.providerInstanceId]?.config as
-                      | Record<string, unknown>
-                      | undefined)
-                  : undefined;
-              const homePath =
-                typeof instanceConfig?.homePath === "string" &&
-                instanceConfig.homePath.trim().length > 0
-                  ? instanceConfig.homePath.trim()
-                  : undefined;
-              const claudeEnv: NodeJS.ProcessEnv = {
-                ...hostEnv,
-                ...(homePath ? { CLAUDE_CONFIG_DIR: homePath } : {}),
-              };
-
-              yield* releaseLiveSession(providerThread);
-
-              const prompt = buildRewritePrompt({
-                originalText,
-                selection: input.selection,
-                instruction,
-              });
-
-              rewrittenCandidate = yield* runClaudeForkedRewrite({
-                queryRunner: claudeQueryRunner,
-                sourceNativeThreadId: nativeThreadId,
-                model,
-                cwd,
-                environment: claudeEnv,
-                homeDir: hostHomeDir,
-                threadId: input.threadId,
-                providerSessionId:
-                  providerThread.providerSessionId ??
-                  (projection.thread.activeProviderThreadId as never),
-                prompt,
-              }).pipe(
-                Effect.provideService(FileSystem.FileSystem, fileSystem),
-                Effect.provideService(Path.Path, path),
-                Effect.mapError(
-                  (error) =>
-                    new ForkRewriteAssistantResponseError({
-                      code: "rewrite_failed",
-                      detail: error.message,
-                    }),
-                ),
-              );
-
-              const validated = validateAndNormalizeRewrittenText({
-                originalText,
-                selection: input.selection,
-                rewrittenCandidate,
-              });
-              if (!validated.ok) {
-                return yield* new ForkRewriteAssistantResponseError({
-                  code: "validation_failed",
-                  detail: validated.reason,
-                });
-              }
-              rewrittenCandidate = validated.rewrittenText;
-
-              const jsonlOutcome = yield* rewriteClaudeTranscriptFile({
+            commitProviderHistory = (finalText) =>
+              rewriteClaudeTranscriptFile({
                 claudeConfigDir: claudeEnv.CLAUDE_CONFIG_DIR,
                 homeDir: hostHomeDir,
                 cwd,
                 nativeThreadId,
                 originalText,
-                rewrittenText: rewrittenCandidate,
+                rewrittenText: finalText,
               }).pipe(
                 Effect.provideService(FileSystem.FileSystem, fileSystem),
                 Effect.provideService(Path.Path, path),
-              );
-
-              if (!jsonlOutcome.ok) {
-                mode = "fallback";
-                needsFreshSession = true;
-                fallbackReason = jsonlOutcome.reason;
-              }
-            } else if (providerThread.driver === CODEX_DRIVER) {
-              const nativeThreadId = providerThread.nativeThreadRef?.nativeId;
-              if (!nativeThreadId) {
-                return yield* new ForkRewriteAssistantResponseError({
-                  code: "rewrite_failed",
-                  detail: "CodexのスレッドIDが見つかりませんでした。",
-                });
-              }
-
-              const cwd = yield* resolveThreadCwd(projection);
-              const settings = yield* serverSettings.getSettings.pipe(Effect.option);
-              const rawCodexConfig =
-                settings._tag === "Some"
-                  ? (settings.value.providerInstances[providerThread.providerInstanceId]?.config ??
-                    {})
-                  : {};
-              const codexSettings = yield* decodeCodexSettings(rawCodexConfig).pipe(
-                Effect.orElseSucceed(
-                  () =>
-                    ({
-                      enabled: true,
-                      binaryPath: "",
-                      homePath: "",
-                      launchArgs: "",
-                      customModels: [],
-                    }) as unknown as CodexSettings,
+                Effect.map((jsonlOutcome) =>
+                  jsonlOutcome.ok
+                    ? { mode: "native" as const, needsFreshSession: false }
+                    : {
+                        mode: "fallback" as const,
+                        needsFreshSession: true,
+                        fallbackReason: jsonlOutcome.reason,
+                      },
                 ),
               );
-
-              yield* releaseLiveSession(providerThread);
-
-              const prompt = buildRewritePrompt({
-                originalText,
-                selection: input.selection,
-                instruction,
+          } else if (providerThread.driver === CODEX_DRIVER) {
+            const nativeThreadId = providerThread.nativeThreadRef?.nativeId;
+            if (!nativeThreadId) {
+              return yield* new ForkRewriteAssistantResponseError({
+                code: "rewrite_failed",
+                detail: "CodexのスレッドIDが見つかりませんでした。",
               });
+            }
 
-              const codexOutcome = yield* Effect.scoped(
-                Effect.gen(function* () {
-                  const client = yield* codexClientFactory
-                    .open({
-                      instanceId: providerThread.providerInstanceId,
-                      threadId: input.threadId,
-                      providerSessionId:
-                        providerThread.providerSessionId ??
-                        (projection.thread.activeProviderThreadId as never),
-                      runtimePolicy: {
-                        cwd,
-                        runtimeMode: "approval-required",
-                        interactionMode: "default",
-                      },
-                      settings: codexSettings,
-                      environment: hostEnv,
-                    })
-                    .pipe(
-                      Effect.mapError(
-                        () =>
-                          new ForkRewriteAssistantResponseError({
-                            code: "rewrite_failed",
-                            detail: "Codex app-server の起動に失敗しました。",
-                          }),
-                      ),
-                    );
+            const cwd = yield* resolveThreadCwd(projection);
+            const settings = yield* serverSettings.getSettings.pipe(Effect.option);
+            const rawCodexConfig =
+              settings._tag === "Some"
+                ? (settings.value.providerInstances[providerThread.providerInstanceId]?.config ??
+                  {})
+                : {};
+            const codexSettings = yield* decodeCodexSettings(rawCodexConfig).pipe(
+              Effect.orElseSucceed(
+                () =>
+                  ({
+                    enabled: true,
+                    binaryPath: "",
+                    homePath: "",
+                    launchArgs: "",
+                    customModels: [],
+                  }) as unknown as CodexSettings,
+              ),
+            );
 
-                  yield* initializeCodexRewriteClient(client).pipe(
-                    Effect.mapError(
-                      (error) =>
-                        new ForkRewriteAssistantResponseError({
-                          code: "rewrite_failed",
-                          detail: error.message,
-                        }),
-                    ),
-                  );
+            yield* releaseLiveSession(providerThread);
 
-                  const candidate = yield* runCodexForkedRewrite({
-                    client,
-                    sourceNativeThreadId: nativeThreadId,
-                    model,
-                    prompt,
-                  }).pipe(
-                    Effect.mapError(
-                      (error) =>
-                        new ForkRewriteAssistantResponseError({
-                          code: "rewrite_failed",
-                          detail: error.message,
-                        }),
-                    ),
-                  );
+            const prompt = buildRewritePrompt({
+              originalText,
+              selection: input.selection,
+              instruction,
+            });
 
-                  const validated = validateAndNormalizeRewrittenText({
-                    originalText,
-                    selection: input.selection,
-                    rewrittenCandidate: candidate,
-                  });
-                  if (!validated.ok) {
-                    return yield* new ForkRewriteAssistantResponseError({
-                      code: "validation_failed",
-                      detail: validated.reason,
-                    });
-                  }
-
-                  const replaceOutcome = yield* replaceCodexLatestTurnResponse({
-                    client,
-                    nativeThreadId,
-                    originalText,
-                    rewrittenText: validated.rewrittenText,
-                  });
-
-                  return {
-                    rewrittenText: validated.rewrittenText,
-                    replaceOutcome,
-                  };
-                }),
-              );
-
-              rewrittenCandidate = codexOutcome.rewrittenText;
-              if (!codexOutcome.replaceOutcome.ok) {
-                mode = "fallback";
-                needsFreshSession = true;
-                fallbackReason = codexOutcome.replaceOutcome.reason;
-              }
-            } else if (providerThread.driver === ANTIGRAVITY_DRIVER) {
-              const originalUserPrompt =
-                projection.messages.find((candidate) => candidate.id === latestRun.userMessageId)
-                  ?.text ??
-                projection.messages.find(
-                  (candidate) => candidate.runId === latestRun.id && candidate.role === "user",
-                )?.text;
-
-              yield* releaseLiveSession(providerThread);
-
-              rewrittenCandidate = yield* runAntigravityOneShotRewrite({
-                runtimeFactory: antigravityRuntimeFactory,
-                providerInstanceId: providerThread.providerInstanceId,
-                model,
-                originalUserPrompt,
-                originalText,
-                selection: input.selection,
-                instruction,
-              }).pipe(
-                Effect.provideService(FileSystem.FileSystem, fileSystem),
-                Effect.provideService(Path.Path, path),
+            const client = yield* codexClientFactory
+              .open({
+                instanceId: providerThread.providerInstanceId,
+                threadId: input.threadId,
+                providerSessionId:
+                  providerThread.providerSessionId ??
+                  (projection.thread.activeProviderThreadId as never),
+                runtimePolicy: {
+                  cwd,
+                  runtimeMode: "approval-required",
+                  interactionMode: "default",
+                },
+                settings: codexSettings,
+                environment: hostEnv,
+              })
+              .pipe(
                 Effect.mapError(
-                  (error) =>
+                  (cause) =>
                     new ForkRewriteAssistantResponseError({
                       code: "rewrite_failed",
-                      detail: error.message,
+                      detail: "Codex app-server の起動に失敗しました。",
+                      cause,
                     }),
                 ),
               );
 
-              needsFreshSession = true;
-            } else {
-              return yield* new ForkRewriteAssistantResponseError({
-                code: "unsupported_provider",
-                detail: `このプロバイダー（${providerThread.driver}）の書き直しはまだ対応していません。`,
-              });
-            }
+            yield* initializeCodexRewriteClient(client).pipe(
+              Effect.mapError(
+                (cause) =>
+                  new ForkRewriteAssistantResponseError({
+                    code: "rewrite_failed",
+                    detail: "Codex app-server の初期化に失敗しました。",
+                    cause,
+                  }),
+              ),
+            );
 
-            const validatedFinal = validateAndNormalizeRewrittenText({
+            rewrittenCandidate = yield* runCodexForkedRewrite({
+              client,
+              sourceNativeThreadId: nativeThreadId,
+              model,
+              prompt,
+            }).pipe(
+              Effect.mapError(
+                (cause) =>
+                  new ForkRewriteAssistantResponseError({
+                    code: "rewrite_failed",
+                    detail: "Codexの書き直し処理に失敗しました。",
+                    cause,
+                  }),
+              ),
+            );
+
+            commitProviderHistory = (finalText) =>
+              replaceCodexLatestTurnResponse({
+                client,
+                nativeThreadId,
+                originalText,
+                rewrittenText: finalText,
+              }).pipe(
+                Effect.map((replaceOutcome) =>
+                  replaceOutcome.ok
+                    ? { mode: "native" as const, needsFreshSession: false }
+                    : {
+                        mode: "fallback" as const,
+                        needsFreshSession: true,
+                        fallbackReason: replaceOutcome.reason,
+                      },
+                ),
+              );
+          } else if (providerThread.driver === ANTIGRAVITY_DRIVER) {
+            const originalUserPrompt =
+              projection.messages.find((candidate) => candidate.id === latestRun.userMessageId)
+                ?.text ??
+              projection.messages.find(
+                (candidate) => candidate.runId === latestRun.id && candidate.role === "user",
+              )?.text;
+
+            yield* releaseLiveSession(providerThread);
+
+            rewrittenCandidate = yield* AntigravityResponseRewrite.runAntigravityOneShotRewrite({
+              runtimeFactory: antigravityRuntimeFactory,
+              providerInstanceId: providerThread.providerInstanceId,
+              model,
+              originalUserPrompt,
               originalText,
               selection: input.selection,
-              rewrittenCandidate,
-            });
-            if (!validatedFinal.ok) {
-              return yield* new ForkRewriteAssistantResponseError({
-                code: "validation_failed",
-                detail: validatedFinal.reason,
+              instruction,
+            }).pipe(
+              Effect.provideService(FileSystem.FileSystem, fileSystem),
+              Effect.provideService(Path.Path, path),
+              Effect.mapError(
+                (cause) =>
+                  new ForkRewriteAssistantResponseError({
+                    code: "rewrite_failed",
+                    detail: "Antigravityの書き直し処理に失敗しました。",
+                    cause,
+                  }),
+              ),
+            );
+
+            commitProviderHistory = () =>
+              Effect.succeed({
+                mode: "native" as const,
+                needsFreshSession: true,
               });
-            }
-            const finalText = validatedFinal.rewrittenText;
+          } else {
+            return yield* new ForkRewriteAssistantResponseError({
+              code: "unsupported_provider",
+              detail: `このプロバイダー（${providerThread.driver}）の書き直しはまだ対応していません。`,
+            });
+          }
 
-            yield* threadCommands
-              .withLock(
-                input.threadId,
-                Effect.gen(function* () {
-                  const freshProjection = yield* projectionStore
-                    .getThreadProjection(input.threadId)
-                    .pipe(
-                      Effect.mapError(
-                        () =>
-                          new ForkRewriteAssistantResponseError({
-                            code: "thread_not_found",
-                            detail: "対象のスレッドが見つかりませんでした。",
-                          }),
-                      ),
-                    );
-                  const freshTarget = resolveRewriteTarget(freshProjection, input.messageId);
-                  if (!freshTarget.ok) {
-                    return yield* freshTarget.error;
-                  }
+          const validatedFinal = validateAndNormalizeRewrittenText({
+            originalText,
+            selection: input.selection,
+            rewrittenCandidate,
+          });
+          if (!validatedFinal.ok) {
+            return yield* new ForkRewriteAssistantResponseError({
+              code: "validation_failed",
+              detail: validatedFinal.reason,
+            });
+          }
+          const finalText = validatedFinal.rewrittenText;
 
-                  const now = yield* DateTime.now;
-                  const events: Array<OrchestrationV2DomainEvent> = [];
-                  if (freshTarget.message !== undefined) {
-                    const messageEventId = yield* idAllocator.allocate.event({
-                      threadId: input.threadId,
-                    });
-                    events.push({
-                      id: messageEventId,
-                      type: "message.updated",
-                      threadId: input.threadId,
-                      runId: freshTarget.latestRun.id,
-                      providerInstanceId: freshTarget.latestRun.providerInstanceId,
-                      occurredAt: now,
-                      payload: {
-                        ...freshTarget.message,
-                        text: finalText,
-                        updatedAt: now,
-                      },
-                    });
-                  }
-                  const turnItemEventId = yield* idAllocator.allocate.event({
+          const commitResult = yield* threadCommands
+            .withLock(
+              input.threadId,
+              Effect.gen(function* () {
+                const freshProjection = yield* projectionStore
+                  .getThreadProjection(input.threadId)
+                  .pipe(
+                    Effect.mapError(
+                      (cause) =>
+                        new ForkRewriteAssistantResponseError({
+                          code: "thread_not_found",
+                          detail: "対象のスレッドが見つかりませんでした。",
+                          cause,
+                        }),
+                    ),
+                  );
+                const freshTarget = resolveRewriteTarget(freshProjection, input.messageId);
+                if (!freshTarget.ok) {
+                  return yield* freshTarget.error;
+                }
+
+                const providerOutcome = yield* commitProviderHistory(finalText);
+
+                const now = yield* DateTime.now;
+                const events: Array<OrchestrationV2DomainEvent> = [];
+                if (freshTarget.message !== undefined) {
+                  const messageEventId = yield* idAllocator.allocate.event({
                     threadId: input.threadId,
                   });
                   events.push({
-                    id: turnItemEventId,
-                    type: "turn-item.updated",
+                    id: messageEventId,
+                    type: "message.updated",
                     threadId: input.threadId,
                     runId: freshTarget.latestRun.id,
-                    ...(freshTarget.turnItem.nodeId === null
-                      ? {}
-                      : { nodeId: freshTarget.turnItem.nodeId }),
                     providerInstanceId: freshTarget.latestRun.providerInstanceId,
                     occurredAt: now,
                     payload: {
-                      ...freshTarget.turnItem,
+                      ...freshTarget.message,
                       text: finalText,
                       updatedAt: now,
                     },
                   });
+                }
+                const turnItemEventId = yield* idAllocator.allocate.event({
+                  threadId: input.threadId,
+                });
+                events.push({
+                  id: turnItemEventId,
+                  type: "turn-item.updated",
+                  threadId: input.threadId,
+                  runId: freshTarget.latestRun.id,
+                  ...(freshTarget.turnItem.nodeId === null
+                    ? {}
+                    : { nodeId: freshTarget.turnItem.nodeId }),
+                  providerInstanceId: freshTarget.latestRun.providerInstanceId,
+                  occurredAt: now,
+                  payload: {
+                    ...freshTarget.turnItem,
+                    text: finalText,
+                    updatedAt: now,
+                  },
+                });
 
-                  if (needsFreshSession) {
-                    const providerThreadEventId = yield* idAllocator.allocate.event({
-                      threadId: input.threadId,
-                    });
-                    events.push({
-                      id: providerThreadEventId,
-                      type: "provider-thread.updated",
-                      threadId: input.threadId,
-                      driver: freshTarget.providerThread.driver,
-                      providerInstanceId: freshTarget.providerThread.providerInstanceId,
-                      occurredAt: now,
-                      payload: {
-                        ...freshTarget.providerThread,
-                        nativeMetadata: {
-                          ...freshTarget.providerThread.nativeMetadata,
-                          forkRewriteNeedsFreshSession: true,
-                        },
-                        updatedAt: now,
+                if (providerOutcome.needsFreshSession) {
+                  const providerThreadEventId = yield* idAllocator.allocate.event({
+                    threadId: input.threadId,
+                  });
+                  events.push({
+                    id: providerThreadEventId,
+                    type: "provider-thread.updated",
+                    threadId: input.threadId,
+                    driver: freshTarget.providerThread.driver,
+                    providerInstanceId: freshTarget.providerThread.providerInstanceId,
+                    occurredAt: now,
+                    payload: {
+                      ...freshTarget.providerThread,
+                      nativeMetadata: {
+                        ...freshTarget.providerThread.nativeMetadata,
+                        forkRewriteNeedsFreshSession: true,
                       },
-                    });
-                  }
+                      updatedAt: now,
+                    },
+                  });
+                }
 
-                  yield* eventSink.write({ events }).pipe(
-                    Effect.mapError(
-                      () =>
-                        new ForkRewriteAssistantResponseError({
-                          code: "rewrite_failed",
-                          detail: "書き直した回答の保存に失敗しました。",
-                        }),
-                    ),
-                  );
-                }),
-              )
-              .pipe(
-                Effect.mapError((error) =>
-                  isForkRewriteError(error)
-                    ? error
-                    : new ForkRewriteAssistantResponseError({
+                yield* eventSink.write({ events }).pipe(
+                  Effect.mapError(
+                    (cause) =>
+                      new ForkRewriteAssistantResponseError({
                         code: "rewrite_failed",
-                        detail: "書き直した回答の反映に失敗しました。",
+                        detail: "書き直した回答の保存に失敗しました。",
+                        cause,
                       }),
-                ),
-              );
+                  ),
+                );
 
-            return {
-              rewrittenText: finalText,
-              mode,
-              ...(fallbackReason === undefined ? {} : { fallbackReason }),
-            };
-          }).pipe(
-            Effect.ensuring(
-              Effect.sync(() => {
-                activeRewrites.delete(input.threadId);
+                return providerOutcome;
               }),
-            ),
-          );
-        },
-      );
+            )
+            .pipe(
+              Effect.mapError((cause) =>
+                isForkRewriteError(cause)
+                  ? cause
+                  : new ForkRewriteAssistantResponseError({
+                      code: "rewrite_failed",
+                      detail: "書き直した回答の反映に失敗しました。",
+                      cause,
+                    }),
+              ),
+            );
 
-      return { rewriteAssistantResponse };
-    }),
+          return {
+            rewrittenText: finalText,
+            mode: commitResult.mode,
+            ...(commitResult.fallbackReason === undefined
+              ? {}
+              : { fallbackReason: commitResult.fallbackReason }),
+          };
+        }),
+      ).pipe(
+        Effect.ensuring(
+          Effect.sync(() => {
+            activeRewrites.end(input.threadId);
+          }),
+        ),
+      );
+    },
   );
-}
+
+  return ResponseRewriteService.of({ isRewriting, rewriteAssistantResponse });
+});
+
+export const layer = Layer.effect(ResponseRewriteService, make).pipe(
+  // ActiveRewriteTracker.layer は参照でメモ化され、Orchestrator と同じインスタンスを共有する
+  Layer.provide(ActiveRewriteTracker.layer),
+);

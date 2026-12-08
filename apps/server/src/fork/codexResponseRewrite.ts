@@ -4,7 +4,7 @@ import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
-import { REWRITE_RESPONSE_JSON_SCHEMA } from "./rewriteRange.ts";
+import { parseRewrittenTextFromJson, REWRITE_RESPONSE_JSON_SCHEMA } from "./rewriteRange.ts";
 
 export class CodexRewriteExecutionError extends Schema.TaggedError<CodexRewriteExecutionError>()(
   "CodexRewriteExecutionError",
@@ -21,26 +21,6 @@ export class CodexRewriteExecutionError extends Schema.TaggedError<CodexRewriteE
 export type CodexHistoryReplaceResult =
   | { readonly ok: true }
   | { readonly ok: false; readonly reason: string };
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
-function parseRewrittenTextFromJson(raw: string): string | null {
-  const trimmed = raw.trim();
-  if (trimmed.length === 0) return null;
-  const fencedMatch = /^```(?:json)?\s*([\s\S]*?)\s*```$/i.exec(trimmed);
-  const candidate = fencedMatch?.[1]?.trim() ?? trimmed;
-  try {
-    const parsed = JSON.parse(candidate);
-    if (isRecord(parsed) && typeof parsed.rewrittenText === "string") {
-      return parsed.rewrittenText;
-    }
-  } catch {
-    return null;
-  }
-  return null;
-}
 
 export const initializeCodexRewriteClient = Effect.fn("CodexResponseRewrite.initializeClient")(
   function* (client: CodexClient.CodexAppServerClient["Service"]) {
@@ -164,9 +144,8 @@ export const runCodexForkedRewrite = Effect.fn("CodexResponseRewrite.runForkedRe
 
       if (completion.status !== "completed") {
         return yield* new CodexRewriteExecutionError({
-          detail:
-            completion.errorMessage ??
-            `Codexの書き直しターンが正常に完了しませんでした（${completion.status}）。`,
+          detail: `Codexの書き直しターンが正常に完了しませんでした（${completion.status}）。`,
+          ...(completion.errorMessage === undefined ? {} : { cause: completion.errorMessage }),
         });
       }
 
@@ -390,6 +369,30 @@ export const replaceCodexLatestTurnResponse = Effect.fn(
     targetIndex,
     rewrittenText: input.rewrittenText,
   });
+
+  // thread/revert と thread/inject_items は新しい app-server 上でスレッドが読み込み済みである必要がある
+  const resumeRequest = input.client.request("thread/resume", {
+    threadId: input.nativeThreadId,
+    excludeTurns: true,
+  });
+  const resumeOutcome = yield* resumeRequest.pipe(
+    Effect.catchTags({
+      CodexAppServerRequestError: (cause) =>
+        /\bsession \S+ is archived\b|\bcodex unarchive\b/i.test(cause.errorMessage)
+          ? input.client.raw
+              .request("thread/unarchive", { threadId: input.nativeThreadId })
+              .pipe(Effect.andThen(resumeRequest))
+          : Effect.fail(cause),
+    }),
+    Effect.as({ ok: true as const }),
+    Effect.orElseSucceed(() => ({
+      ok: false as const,
+      reason: "Codexスレッドの読み込み（thread/resume）に失敗しました。",
+    })),
+  );
+  if (!resumeOutcome.ok) {
+    return resumeOutcome;
+  }
 
   const rollbackOutcome = yield* input.client
     .request("thread/revert", {

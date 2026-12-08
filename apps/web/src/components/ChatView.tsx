@@ -908,6 +908,7 @@ export default function ChatView(props: ChatViewProps) {
     threadId,
     routeThreadKey,
   });
+  const submitRewriteStable = useStableCallback(submitRewrite);
 
   const workspaceFileDragRouteKey = `${routeThreadKey}:${draftId ?? ""}`;
   const [workspaceFileDragRoute, setWorkspaceFileDragRoute] = useState(workspaceFileDragRouteKey);
@@ -4220,7 +4221,7 @@ export default function ChatView(props: ChatViewProps) {
                   isRevertingCheckpoint={isRevertingCheckpoint}
                   // フォーク: 回答の書き直し（Rewrite）状態とコールバックを渡す
                   rewritingMessageId={rewritingMessageId}
-                  onRewriteResponse={canOperateThread ? submitRewrite : undefined}
+                  onRewriteResponse={canOperateThread ? submitRewriteStable : undefined}
                   onImageExpand={onExpandTimelineImageStable}
                   onFileOpen={openFileAttachmentStable}
                   onFileDownload={downloadFileAttachmentStable}

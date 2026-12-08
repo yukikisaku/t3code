@@ -7,7 +7,11 @@ import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import type { ClaudeAgentSdkQueryRunnerShape } from "../orchestration-v2/Adapters/ClaudeAdapterV2.ts";
-import { REWRITE_RESPONSE_JSON_SCHEMA } from "./rewriteRange.ts";
+import {
+  isRecord,
+  parseRewrittenTextFromJson,
+  REWRITE_RESPONSE_JSON_SCHEMA,
+} from "./rewriteRange.ts";
 
 export class ClaudeRewriteExecutionError extends Schema.TaggedError<ClaudeRewriteExecutionError>()(
   "ClaudeRewriteExecutionError",
@@ -29,10 +33,6 @@ interface ClaudeAssistantContentBlock {
   readonly type?: unknown;
   readonly text?: unknown;
   readonly [key: string]: unknown;
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
 function extractAssistantText(record: Record<string, unknown>): string | null {
@@ -252,14 +252,7 @@ function parseStructuredRewrittenText(message: Record<string, unknown>): string 
     return structured.rewrittenText;
   }
   if (typeof message.result === "string" && message.result.trim().length > 0) {
-    try {
-      const parsed = JSON.parse(message.result);
-      if (isRecord(parsed) && typeof parsed.rewrittenText === "string") {
-        return parsed.rewrittenText;
-      }
-    } catch {
-      return null;
-    }
+    return parseRewrittenTextFromJson(message.result);
   }
   return null;
 }
@@ -359,7 +352,8 @@ export const runClaudeForkedRewrite = Effect.fn("ClaudeResponseRewrite.runForked
           );
 
         let extracted: string | null = null;
-        let errorDetail: string | null = null;
+        let hasProviderError = false;
+        let providerErrorCause: unknown = undefined;
         yield* Stream.runForEach(session.messages, (msg) =>
           Effect.sync(() => {
             if (!isRecord(msg) || msg.type !== "result") return;
@@ -367,11 +361,8 @@ export const runClaudeForkedRewrite = Effect.fn("ClaudeResponseRewrite.runForked
             if (parsed !== null) {
               extracted = parsed;
             } else if (msg.is_error === true || msg.subtype !== "success") {
-              const rawResult = "result" in msg ? msg.result : undefined;
-              errorDetail =
-                typeof rawResult === "string" && rawResult.trim().length > 0
-                  ? rawResult
-                  : "Claudeの書き直し処理がエラーを返しました。";
+              hasProviderError = true;
+              providerErrorCause = "result" in msg ? msg.result : msg.subtype;
             }
           }),
         ).pipe(
@@ -386,9 +377,10 @@ export const runClaudeForkedRewrite = Effect.fn("ClaudeResponseRewrite.runForked
 
         if (extracted === null) {
           return yield* new ClaudeRewriteExecutionError({
-            detail:
-              errorDetail ??
-              "Claudeの構造化出力から書き直した文章（rewrittenText）を取得できませんでした。",
+            detail: hasProviderError
+              ? "Claudeの書き直し処理がエラーを返しました。"
+              : "Claudeの構造化出力から書き直した文章（rewrittenText）を取得できませんでした。",
+            ...(providerErrorCause === undefined ? {} : { cause: providerErrorCause }),
           });
         }
         return extracted;
