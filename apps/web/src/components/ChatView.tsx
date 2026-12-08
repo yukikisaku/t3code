@@ -432,6 +432,8 @@ import { RightPanelTerminalReconciler } from "./PersistentThreadTerminals";
 import { ChatRightPanel } from "./chat/ChatRightPanel";
 import type { RightPanelTabsHandle } from "./RightPanelTabs";
 import { useDraftEnvironmentRouting } from "./chat/useDraftEnvironmentRouting";
+// フォーク: 直近の回答の書き直し（Rewrite）フック
+import { useResponseRewrite } from "./chat/fork/useResponseRewrite";
 import { branchMismatchBannerItem, extensionStatusBannerItem } from "./chat/ThreadActivityBanners";
 import { ThreadNow, ThreadSyncStatus } from "./chat/ThreadNow";
 import { threadRuntimeIsActive, type ThreadStructure } from "@t3tools/client-runtime/state/shell";
@@ -847,6 +849,12 @@ export default function ChatView(props: ChatViewProps) {
   const isRevertingCheckpoint = useComposerDraftStore((store) =>
     store.rewindingThreadKeys.has(routeThreadKey),
   );
+  // フォーク: 回答の書き直し（Rewrite）状態と実行ハンドラー
+  const { rewritingMessageId, isRewriting, submitRewrite } = useResponseRewrite({
+    environmentId,
+    threadId,
+    routeThreadKey,
+  });
 
   const workspaceFileDragRouteKey = `${routeThreadKey}:${draftId ?? ""}`;
   const [workspaceFileDragRoute, setWorkspaceFileDragRoute] = useState(workspaceFileDragRouteKey);
@@ -3245,7 +3253,8 @@ export default function ChatView(props: ChatViewProps) {
       timelineMessages,
       phase,
       isSendBusy,
-      isRevertingCheckpoint,
+      // フォーク: 書き直し中は新しいメッセージの送信を止める
+      isRevertingCheckpoint: isRevertingCheckpoint || isRewriting,
       supportsConversationRollback,
       activeEnvironmentUnavailable,
       activeEnvironmentUnavailableLabel,
@@ -3995,6 +4004,9 @@ export default function ChatView(props: ChatViewProps) {
                   onUseArtifactTemplate={insertArtifactTemplateStable}
                   onSendAppMessage={sendAppMessageStable}
                   isRevertingCheckpoint={isRevertingCheckpoint}
+                  // フォーク: 回答の書き直し（Rewrite）状態とコールバックを渡す
+                  rewritingMessageId={rewritingMessageId}
+                  onRewriteResponse={canOperateThread ? submitRewrite : undefined}
                   onImageExpand={onExpandTimelineImageStable}
                   onFileOpen={openFileAttachmentStable}
                   onFileDownload={downloadFileAttachmentStable}
@@ -4039,7 +4051,8 @@ export default function ChatView(props: ChatViewProps) {
                 setComposerOverlayElement(overlay);
                 attachFollowComposerOverlay(overlay);
               }}
-              inert={isRevertingCheckpoint}
+              // フォーク: 書き直し中はコンポーザー操作を無効化する
+              inert={isRevertingCheckpoint || isRewriting}
               data-chat-composer-overlay="true"
               className={
                 isDraftHeroState

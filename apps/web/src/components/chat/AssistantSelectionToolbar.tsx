@@ -5,7 +5,7 @@ import {
   type ScopedThreadRef,
 } from "@t3tools/contracts";
 import { useGT } from "gt-react";
-import { QuoteIcon } from "lucide-react";
+import { QuoteIcon, PencilLineIcon } from "lucide-react";
 import { use, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import {
@@ -25,17 +25,24 @@ export function AssistantSelectionToolbar({
   viewport,
   threadRef,
   onCite,
+  // フォーク: 直近ターンの回答選択時に Rewrite を Cite の隣へ表示する
+  rewritableMessageId,
+  onRewriteSelection,
 }: {
   viewport: HTMLElement | null;
   threadRef: ScopedThreadRef;
   onCite: (citation: AssistantCitation, sourceAnchor: AssistantCitationSourceAnchor) => boolean;
+  rewritableMessageId?: MessageId | null;
+  onRewriteSelection?:
+    | ((citation: AssistantCitation, sourceAnchor: AssistantCitationSourceAnchor) => void)
+    | undefined;
 }) {
   const [selection, setSelection] = useState<{
     citation: AssistantCitation;
     position: SelectionActionPoint;
     sourceAnchor: AssistantCitationSourceAnchor;
   } | null>(null);
-  const toolbarRef = useRef<HTMLButtonElement>(null);
+  const toolbarRef = useRef<HTMLDivElement>(null);
   const actionsRef = useRef<ReturnType<typeof observeSelectionActions> | null>(null);
   const backgroundThread = use(BackgroundThreadContext);
   const gt = useGT();
@@ -163,10 +170,11 @@ export function AssistantSelectionToolbar({
       ) {
         return;
       }
-      if (toolbar.disabled) return;
+      const firstButton = toolbar.querySelector<HTMLButtonElement>("button:not(:disabled)");
+      if (!firstButton) return;
       event.preventDefault();
       event.stopPropagation();
-      toolbar.focus({ preventScroll: true });
+      firstButton.focus({ preventScroll: true });
     };
     // Tab belongs to the foreground chat; a background timeline only follows its selection.
     if (!backgroundThread) document.addEventListener("keydown", focusActions, true);
@@ -191,18 +199,23 @@ export function AssistantSelectionToolbar({
     dismiss();
     return true;
   };
+  // フォーク: 古いターンや実行中の回答を壊さないよう対象を直近ターンへ絞る
+  const canRewrite =
+    !tooLong &&
+    rewritableMessageId != null &&
+    selection.citation.messageId === rewritableMessageId &&
+    onRewriteSelection !== undefined;
+  const rewrite = () => {
+    if (!canRewrite) return;
+    onRewriteSelection(selection.citation, selection.sourceAnchor);
+    window.getSelection()?.removeAllRanges();
+    dismiss();
+  };
   return createPortal(
-    <Button
+    <div
       ref={toolbarRef}
-      type="button"
-      size="xs"
-      variant="glass"
-      disabled={tooLong}
-      aria-label={tooLong ? gt`Selection is too long to cite` : gt`Cite selection in composer`}
-      className="fixed z-50 max-w-[calc(100vw-1rem)]"
+      className="fixed z-50 flex max-w-[calc(100vw-1rem)] items-center gap-1"
       style={{ left: selection.position.x, top: selection.position.y }}
-      onPointerDown={(event) => event.preventDefault()}
-      onClick={cite}
       onKeyDown={(event) => {
         event.stopPropagation();
         if (event.key === "Escape" && !event.nativeEvent.isComposing) {
@@ -211,11 +224,34 @@ export function AssistantSelectionToolbar({
         }
       }}
     >
-      <QuoteIcon aria-hidden="true" className="size-3.5" />
-      {tooLong
-        ? gt`Shorten selection`
-        : gt({ context: "verb, button that quotes the selected text" })`Cite`}
-    </Button>,
+      <Button
+        type="button"
+        size="xs"
+        variant="glass"
+        disabled={tooLong}
+        aria-label={tooLong ? gt`Selection is too long to cite` : gt`Cite selection in composer`}
+        onPointerDown={(event) => event.preventDefault()}
+        onClick={cite}
+      >
+        <QuoteIcon aria-hidden="true" className="size-3.5" />
+        {tooLong
+          ? gt`Shorten selection`
+          : gt({ context: "verb, button that quotes the selected text" })`Cite`}
+      </Button>
+      {canRewrite ? (
+        <Button
+          type="button"
+          size="xs"
+          variant="glass"
+          aria-label={gt`Rewrite selected text`}
+          onPointerDown={(event) => event.preventDefault()}
+          onClick={rewrite}
+        >
+          <PencilLineIcon aria-hidden="true" className="size-3.5" />
+          {gt({ context: "verb, button that rewrites the selected text" })`Rewrite`}
+        </Button>
+      ) : null}
+    </div>,
     document.body,
   );
 }

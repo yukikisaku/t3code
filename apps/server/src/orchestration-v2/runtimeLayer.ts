@@ -70,6 +70,9 @@ import * as SecretRequests from "../secrets/SecretRequests.ts";
 import * as FeedbackStore from "../feedback/FeedbackStore.ts";
 import * as WorkspaceFolders from "../workspace/WorkspaceFolders.ts";
 import * as TaskFolderStore from "../workspace/TaskFolderStore.ts";
+// フォーク: 回答の書き直し（Rewrite）サービスと Claude クエリランナー
+import * as ClaudeAdapterV2 from "./Adapters/ClaudeAdapterV2.ts";
+import { ResponseRewriteService } from "../fork/ResponseRewriteService.ts";
 
 export const layerEventInfrastructure = Layer.mergeAll(
   OrchestrationEventStore.layer,
@@ -460,6 +463,20 @@ export const layerProduction = Layer.mergeAll(
   layerScheduledTaskProvided,
   layerWorkflowsProvided,
   layerThreadWorkspaceServiceProvided,
+  // フォーク: 回答の書き直し（Rewrite）サービスを提供
+  ResponseRewriteService.layer.pipe(
+    Layer.provide(
+      Layer.mergeAll(
+        ProjectionStore.layer,
+        ProjectStore.layer,
+        layerEventSink,
+        ThreadCommandExecutor.layer,
+        layerProviderSessionManagerProvided,
+        IdAllocator.layer,
+        ClaudeAdapterV2.layerQueryRunner,
+      ),
+    ),
+  ),
   layerSecretRequestsProvided,
   layerFeedbackStoreProvided,
   GuestShareService.layer.pipe(

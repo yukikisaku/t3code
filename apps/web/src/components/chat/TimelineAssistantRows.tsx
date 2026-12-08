@@ -24,9 +24,13 @@ import { useV2ItemSupport } from "../../state/v2ItemSupport";
 import { TimelineRowCtx, TimelineRowActivityCtx, type TimelineRow } from "./timelineRowContext";
 import { MESSAGE_HEADING_LEVEL, MessageAuthorHeading } from "./TimelineRowParts";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
+// フォーク: 回答全体の Rewrite ボタン
+import { AssistantRewriteButton } from "./fork/AssistantRewriteButton";
 
 export function AssistantTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "message" }> }) {
   const ctx = use(TimelineRowCtx);
+  // フォーク: 書き直し中インジケーター表示のためアクティビティ状態を参照
+  const activity = use(TimelineRowActivityCtx);
   const gt = useGT();
   // The timeline holds a streaming message's row while only its text grows.
   const liveText = useAssistantMessageText(
@@ -73,6 +77,15 @@ export function AssistantTimelineRow({ row }: { row: Extract<TimelineRow, { kind
             />
           </AssistantCitationSource>
         </div>
+        {activity.rewritingMessageId === row.message.id ? (
+          <div
+            className="mt-1.5 flex items-center gap-1.5 text-xs text-muted-foreground"
+            data-rewriting-indicator="true"
+            role="status"
+          >
+            <T>Rewriting…</T>
+          </div>
+        ) : null}
         {!row.showAssistantMeta && row.projectedItem?.item.status === "interrupted" ? (
           <div className="mt-1.5 flex">
             <AssistantStatusBadge status="interrupted" />
@@ -213,6 +226,8 @@ function AssistantMessageMeta({
   alwaysVisible?: boolean;
 }) {
   const ctx = use(TimelineRowCtx);
+  // フォーク: 直近ターンの回答のみ Rewrite アイコンを表示
+  const activity = use(TimelineRowActivityCtx);
   const m = useMessages();
 
   return (
@@ -238,6 +253,13 @@ function AssistantMessageMeta({
       ) : null}
       {!message.streaming && projectedItem ? (
         <AssistantReplyButton message={message} itemId={projectedItem.sourceItemId} />
+      ) : null}
+      {/* フォーク: 直近ターンの回答の下に Rewrite アイコンを配置 */}
+      {!message.streaming &&
+      activity.rewritableMessageId === message.id &&
+      activity.rewritingMessageId == null &&
+      ctx.onOpenRewrite ? (
+        <AssistantRewriteButton messageId={message.id} onOpenRewrite={ctx.onOpenRewrite} />
       ) : null}
       {!message.streaming && (
         <SharedTooltipTrigger

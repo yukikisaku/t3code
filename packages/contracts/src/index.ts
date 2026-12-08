@@ -79,3 +79,5 @@ export * from "./agentFeedback.ts";
 export * from "./secretReference.ts";
 export * from "./settingsSecretValue.ts";
 export * from "./clientRpcPermissions.ts";
+// フォーク: 回答の書き直し（Rewrite）用のコントラクト
+export * from "./forkRewrite.ts";
