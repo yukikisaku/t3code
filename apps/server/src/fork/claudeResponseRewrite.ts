@@ -358,18 +358,21 @@ export const runClaudeForkedRewrite = Effect.fn("ClaudeResponseRewrite.runForked
         let extracted: string | null = null;
         let hasProviderError = false;
         let providerErrorCause: unknown = undefined;
-        yield* Stream.runForEach(session.messages, (msg) =>
-          Effect.sync(() => {
-            if (!isRecord(msg) || msg.type !== "result") return;
-            const parsed = parseStructuredRewrittenText(msg);
-            if (parsed !== null) {
-              extracted = parsed;
-            } else if (msg.is_error === true || msg.subtype !== "success") {
-              hasProviderError = true;
-              providerErrorCause = "result" in msg ? msg.result : msg.subtype;
-            }
-          }),
-        ).pipe(
+        yield* session.messages.pipe(
+          // Claude Agent SDK の持続ストリームは session.close まで EOF にならないため、result 受信で購読を打ち切る。
+          Stream.takeUntil((msg) => isRecord(msg) && msg.type === "result"),
+          Stream.runForEach((msg) =>
+            Effect.sync(() => {
+              if (!isRecord(msg) || msg.type !== "result") return;
+              const parsed = parseStructuredRewrittenText(msg);
+              if (parsed !== null) {
+                extracted = parsed;
+              } else if (msg.is_error === true || msg.subtype !== "success") {
+                hasProviderError = true;
+                providerErrorCause = "result" in msg ? msg.result : msg.subtype;
+              }
+            }),
+          ),
           Effect.mapError(
             (cause) =>
               new ClaudeRewriteExecutionError({
