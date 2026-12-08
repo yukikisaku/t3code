@@ -32,6 +32,7 @@ import * as Stream from "effect/Stream";
 import { describe, expect } from "vite-plus/test";
 import {
   ClaudeAgentSdkQueryRunner,
+  type ClaudeAgentSdkQueryOpenInput,
   type ClaudeAgentSdkQueryRunnerShape,
   type ClaudeAgentSdkQuerySession,
 } from "../orchestration-v2/Adapters/ClaudeAdapterV2.ts";
@@ -457,6 +458,9 @@ function makeTestLayer(options: {
   readonly projection: OrchestrationV2ThreadProjection;
   readonly getProjection?: () => OrchestrationV2ThreadProjection;
   readonly onClaudeOpen?: Effect.Effect<void>;
+  readonly claudeOpenCalls?: Array<ClaudeAgentSdkQueryOpenInput>;
+  readonly claudeBinaryPath?: string;
+  readonly hostEnvironment?: NodeJS.ProcessEnv;
   readonly tempDir: string;
   readonly structuredOutputText: string;
   readonly claudeErrorResult?: string;
@@ -504,7 +508,10 @@ function makeTestLayer(options: {
   const fakeRunner: ClaudeAgentSdkQueryRunnerShape = {
     allocateSessionId: Effect.succeed("unused"),
     forkSession: () => Effect.succeed({ sessionId: "forked-sess-temp" }),
-    open: () => (options.onClaudeOpen ?? Effect.void).pipe(Effect.as(fakeSession)),
+    open: (openInput) =>
+      Effect.sync(() => {
+        options.claudeOpenCalls?.push(openInput);
+      }).pipe(Effect.andThen(options.onClaudeOpen ?? Effect.void), Effect.as(fakeSession)),
     subagentLaunchToolUseId: () => Effect.succeed(null),
     subagentModel: () => Effect.succeed(null),
     assertComplete: Effect.void,
@@ -515,7 +522,10 @@ function makeTestLayer(options: {
       Layer.mergeAll(
         NodeFsLayer,
         Layer.succeed(HostProcess.HomeDirectory, options.tempDir),
-        Layer.succeed(HostProcess.Environment, { CLAUDE_CONFIG_DIR: options.tempDir }),
+        Layer.succeed(
+          HostProcess.Environment,
+          options.hostEnvironment ?? { CLAUDE_CONFIG_DIR: options.tempDir },
+        ),
         Layer.succeed(ClaudeAgentSdkQueryRunner, fakeRunner),
         Layer.succeed(
           CodexAppServerClientFactory,
@@ -573,7 +583,10 @@ function makeTestLayer(options: {
             providerInstances: {
               "claude-default": {
                 driver: "claudeAgent",
-                config: { homePath: options.tempDir },
+                config: {
+                  homePath: options.tempDir,
+                  ...(options.claudeBinaryPath ? { binaryPath: options.claudeBinaryPath } : {}),
+                },
               },
               "codex-default": {
                 driver: "codex",
@@ -672,6 +685,7 @@ describe("ResponseRewriteService", () => {
 
           const writtenEvents: Array<OrchestrationV2DomainEvent> = [];
           const releasedSessionIds: Array<ProviderSessionId> = [];
+          const claudeOpenCalls: Array<ClaudeAgentSdkQueryOpenInput> = [];
 
           const result = yield* Effect.gen(function* () {
             const service = yield* ResponseRewriteService.ResponseRewriteService;
@@ -692,6 +706,12 @@ describe("ResponseRewriteService", () => {
               makeTestLayer({
                 projection: makeProjection({ assistantText: originalText }),
                 tempDir,
+                claudeBinaryPath: "/opt/claude/bin/claude",
+                hostEnvironment: {
+                  CLAUDE_CONFIG_DIR: tempDir,
+                  ELECTRON_RUN_AS_NODE: "1",
+                },
+                claudeOpenCalls,
                 structuredOutputText:
                   "余計な前置き 最初の文。ここを詳しく直しました。最後の文。 余計な後置き",
                 writtenEvents,
@@ -704,6 +724,11 @@ describe("ResponseRewriteService", () => {
             rewrittenText: "最初の文。ここを詳しく直しました。最後の文。",
             mode: "native",
           });
+          expect(claudeOpenCalls).toHaveLength(1);
+          expect(claudeOpenCalls[0]?.options.pathToClaudeCodeExecutable).toBe(
+            "/opt/claude/bin/claude",
+          );
+          expect(claudeOpenCalls[0]?.options.env?.ELECTRON_RUN_AS_NODE).toBeUndefined();
           expect(releasedSessionIds).toEqual([ProviderSessionId.make("ps-1")]);
           expect(writtenEvents.map((e) => e.type)).toEqual([
             "message.updated",
