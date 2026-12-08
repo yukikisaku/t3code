@@ -264,6 +264,7 @@ export const runClaudeForkedRewrite = Effect.fn("ClaudeResponseRewrite.runForked
     readonly model: string;
     readonly cwd: string;
     readonly environment: NodeJS.ProcessEnv;
+    readonly pathToClaudeCodeExecutable?: string | undefined;
     readonly homeDir: string;
     readonly threadId: ThreadId;
     readonly providerSessionId: ProviderSessionId;
@@ -310,6 +311,9 @@ export const runClaudeForkedRewrite = Effect.fn("ClaudeResponseRewrite.runForked
             env: input.environment,
             model: input.model,
             resume: forked.sessionId,
+            ...(input.pathToClaudeCodeExecutable
+              ? { pathToClaudeCodeExecutable: input.pathToClaudeCodeExecutable }
+              : {}),
             tools: [],
             permissionMode: "dontAsk",
             outputFormat: {

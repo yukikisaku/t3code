@@ -267,6 +267,7 @@ describe("claudeResponseRewrite", () => {
             model: "claude-sonnet-4-5",
             cwd: tempDir,
             environment: { CLAUDE_CONFIG_DIR: tempDir },
+            pathToClaudeCodeExecutable: "C:\\Program Files\\Claude\\claude.exe",
             homeDir: tempDir,
             threadId: ThreadId.make("thread-1"),
             providerSessionId: ProviderSessionId.make("ps-1"),
@@ -279,6 +280,9 @@ describe("claudeResponseRewrite", () => {
           expect(openCalls).toHaveLength(1);
           expect(openCalls[0]?.resume).toBe(true);
           expect(openCalls[0]?.options.model).toBe("claude-sonnet-4-5");
+          expect(openCalls[0]?.options.pathToClaudeCodeExecutable).toBe(
+            "C:\\Program Files\\Claude\\claude.exe",
+          );
           expect(openCalls[0]?.options.tools).toEqual([]);
           expect(openCalls[0]?.options.outputFormat).toEqual({
             type: "json_schema",

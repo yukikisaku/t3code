@@ -1,11 +1,18 @@
+import * as NodeFileSystem from "@effect/platform-node/NodeFileSystem";
+import * as NodePlatformPath from "@effect/platform-node/NodePath";
 import { it } from "@effect/vitest";
 import * as CodexError from "effect-codex-app-server/errors";
 import type * as CodexClient from "effect-codex-app-server/client";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
+import * as Layer from "effect/Layer";
+import * as Path from "effect/Path";
 import { describe, expect } from "vite-plus/test";
 import { replaceCodexLatestTurnResponse, runCodexForkedRewrite } from "./codexResponseRewrite.ts";
 import { REWRITE_RESPONSE_JSON_SCHEMA } from "./rewriteRange.ts";
+
+const NodeFsLayer = Layer.mergeAll(NodeFileSystem.layer, NodePlatformPath.layer);
 
 interface RecordedCodexCall {
   readonly method: string;
@@ -16,6 +23,10 @@ function makeFakeCodexClient(options: {
   readonly forkThreadId?: string;
   readonly forkedAgentMessageText?: string;
   readonly turns?: ReadonlyArray<Record<string, unknown>>;
+  readonly getTurns?: () => ReadonlyArray<Record<string, unknown>>;
+  readonly threadPath?: string | null;
+  readonly onRevert?: (payload: unknown) => Effect.Effect<void>;
+  readonly onInjectItems?: (payload: unknown) => Effect.Effect<void>;
   readonly injectItemsError?: CodexError.CodexAppServerError;
   readonly readError?: CodexError.CodexAppServerError;
 }) {
@@ -105,7 +116,8 @@ function makeFakeCodexClient(options: {
           return {
             thread: {
               id: (payload as { readonly threadId: string }).threadId,
-              turns: options.turns ?? [],
+              ...(options.threadPath === undefined ? {} : { path: options.threadPath }),
+              turns: options.getTurns ? options.getTurns() : (options.turns ?? []),
             },
           };
         }
@@ -118,6 +130,9 @@ function makeFakeCodexClient(options: {
           };
         }
         if (method === "thread/revert") {
+          if (options.onRevert) {
+            yield* options.onRevert(payload);
+          }
           return {
             thread: {
               id: (payload as { readonly threadId: string }).threadId,
@@ -128,6 +143,9 @@ function makeFakeCodexClient(options: {
         if (method === "thread/inject_items") {
           if (options.injectItemsError) {
             return yield* options.injectItemsError;
+          }
+          if (options.onInjectItems) {
+            yield* options.onInjectItems(payload);
           }
           return {};
         }
@@ -358,5 +376,133 @@ describe("codexResponseRewrite", () => {
 
       expect(outcome.ok).toBe(false);
     }),
+  );
+
+  it.effect(
+    "handles two consecutive Codex rewrites on the same turn natively without falling back",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const path = yield* Path.Path;
+          const tempDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-codex-rewrite-2x-" });
+          const rolloutPath = path.join(tempDir, "rollout-codex-thread-1.jsonl");
+
+          const originalText = "元の回答です。";
+          const firstRewrite = "1回目の書き直し回答です。";
+          const secondRewrite = "2回目の書き直し回答です。";
+
+          // Codex app-server の実挙動を再現:
+          // 1回目: thread/read が turn-1 を返し、thread/revert で turn-1 が消え、
+          // thread/inject_items は rollout JSONL に response_item だけを追記する（turns には新しいターンを作らない）。
+          let currentTurns: ReadonlyArray<Record<string, unknown>> = [
+            {
+              id: "turn-1",
+              status: "completed",
+              items: [
+                {
+                  type: "userMessage",
+                  id: "u-1",
+                  content: [{ type: "text", text: "ファイルを調べて" }],
+                },
+                {
+                  type: "commandExecution",
+                  id: "cmd-1",
+                  command: "cat README.md",
+                  commandActions: [],
+                  cwd: "/repo",
+                  aggregatedOutput: "# Readme",
+                  exitCode: 0,
+                  status: "completed",
+                },
+                {
+                  type: "agentMessage",
+                  id: "a-1",
+                  text: originalText,
+                },
+              ],
+            },
+          ];
+
+          const { client, calls } = makeFakeCodexClient({
+            getTurns: () => currentTurns,
+            threadPath: rolloutPath,
+            onRevert: () =>
+              Effect.sync(() => {
+                currentTurns = [];
+              }),
+            onInjectItems: (payload) =>
+              Effect.gen(function* () {
+                const items = (
+                  payload as { readonly items: ReadonlyArray<Record<string, unknown>> }
+                ).items;
+                const lines = [
+                  JSON.stringify({
+                    timestamp: "2026-12-08T14:00:00.000Z",
+                    ordinal: 0,
+                    type: "session_meta",
+                    payload: { id: "codex-thread-1" },
+                  }),
+                  ...items.map((item, idx) =>
+                    JSON.stringify({
+                      timestamp: "2026-12-08T14:00:01.000Z",
+                      ordinal: idx + 1,
+                      type: "response_item",
+                      payload: item,
+                    }),
+                  ),
+                ];
+                yield* fs.writeFileString(rolloutPath, `${lines.join("\n")}\n`).pipe(Effect.orDie);
+              }),
+          });
+
+          const firstOutcome = yield* replaceCodexLatestTurnResponse({
+            client,
+            nativeThreadId: "codex-thread-1",
+            originalText,
+            rewrittenText: firstRewrite,
+          });
+          expect(firstOutcome).toEqual({ ok: true });
+          expect(calls.map((c) => c.method)).toEqual([
+            "thread/read",
+            "thread/resume",
+            "thread/revert",
+            "thread/inject_items",
+          ]);
+
+          // 2回目: thread/read の turns は空だが、rollout JSONL に 1回目の injected response_item がある
+          const secondOutcome = yield* replaceCodexLatestTurnResponse({
+            client,
+            nativeThreadId: "codex-thread-1",
+            originalText: firstRewrite,
+            rewrittenText: secondRewrite,
+          });
+          expect(secondOutcome).toEqual({ ok: true });
+
+          const updatedRollout = yield* fs.readFileString(rolloutPath);
+          const parsedLines = updatedRollout
+            .trim()
+            .split("\n")
+            .map((line) => JSON.parse(line) as Record<string, unknown>);
+          expect(parsedLines).toHaveLength(5);
+          // ツール呼び出し（function_call / function_call_output）はそのまま残る
+          expect(parsedLines[2]?.payload).toEqual({
+            type: "function_call",
+            call_id: "cmd-1",
+            name: "shell",
+            arguments: JSON.stringify({ command: "cat README.md", cwd: "/repo" }),
+          });
+          expect(parsedLines[3]?.payload).toEqual({
+            type: "function_call_output",
+            call_id: "cmd-1",
+            output: "# Readme",
+          });
+          expect(parsedLines[4]?.payload).toEqual({
+            type: "message",
+            role: "assistant",
+            content: [{ type: "output_text", text: secondRewrite }],
+          });
+        }),
+      ).pipe(Effect.provide(NodeFsLayer)),
   );
 });
