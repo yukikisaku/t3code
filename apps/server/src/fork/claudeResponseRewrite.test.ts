@@ -296,4 +296,84 @@ describe("claudeResponseRewrite", () => {
         }),
       ).pipe(Effect.provide(NodeFsLayer)),
   );
+
+  it.live(
+    "stops consuming a persistent session stream as soon as the result message arrives and closes the session",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const path = yield* Path.Path;
+          const tempDir = yield* fs.makeTempDirectoryScoped({
+            prefix: "t3-claude-fork-persistent-",
+          });
+          const projectDir = path.join(tempDir, "projects", "sample-project");
+          yield* fs.makeDirectory(projectDir, { recursive: true });
+          const forkedSessionId = "forked-sess-persistent";
+          const forkedTranscriptPath = path.join(projectDir, `${forkedSessionId}.jsonl`);
+
+          let closedCount = 0;
+
+          const persistentSession: ClaudeAgentSdkQuerySession = {
+            messages: Stream.concat(
+              Stream.make(
+                { type: "assistant", message: { role: "assistant", content: [] } } as never,
+                {
+                  type: "result",
+                  subtype: "success",
+                  structured_output: { rewrittenText: "持続ストリームでも完了した回答" },
+                } as never,
+              ),
+              Stream.never,
+            ),
+            offer: () => Effect.void,
+            setModel: () => Effect.void,
+            applyFlagSettings: () => Effect.void,
+            setPermissionMode: () => Effect.void,
+            renameSession: () => Effect.void,
+            stopTask: () => Effect.void,
+            backgroundTasks: () => Effect.succeed(false),
+            mcpServerStatus: Effect.succeed([]),
+            readMcpResource: () => Effect.succeed({ contents: [] }),
+            mcpAuthenticate: () => Effect.succeed(null),
+            mcpSubmitOAuthCallbackUrl: () => Effect.void,
+            reconnectMcpServer: () => Effect.void,
+            callMcpTool: () => Effect.succeed(null),
+            listPermissionRules: Effect.succeed([]),
+            interrupt: Effect.void,
+            close: Effect.sync(() => {
+              closedCount += 1;
+            }),
+          };
+
+          const fakeRunner: ClaudeAgentSdkQueryRunnerShape = {
+            allocateSessionId: Effect.succeed("unused"),
+            forkSession: () =>
+              fs
+                .writeFileString(forkedTranscriptPath, '{"type":"user"}\n')
+                .pipe(Effect.orDie, Effect.as({ sessionId: forkedSessionId })),
+            open: () => Effect.succeed(persistentSession),
+            subagentLaunchToolUseId: () => Effect.succeed(null),
+            subagentModel: () => Effect.succeed(null),
+            assertComplete: Effect.void,
+          };
+
+          const rewritten = yield* runClaudeForkedRewrite({
+            queryRunner: fakeRunner,
+            sourceNativeThreadId: "orig-sess-1",
+            model: "claude-haiku-5-5",
+            cwd: tempDir,
+            environment: { CLAUDE_CONFIG_DIR: tempDir },
+            homeDir: tempDir,
+            threadId: ThreadId.make("thread-1"),
+            providerSessionId: ProviderSessionId.make("ps-1"),
+            prompt: "書き直してください",
+          }).pipe(Effect.timeout("2 seconds"));
+
+          expect(rewritten).toBe("持続ストリームでも完了した回答");
+          expect(closedCount).toBe(1);
+          expect(yield* fs.exists(forkedTranscriptPath)).toBe(false);
+        }),
+      ).pipe(Effect.provide(NodeFsLayer)),
+  );
 });
