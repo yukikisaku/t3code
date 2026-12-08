@@ -1,0 +1,422 @@
+import type * as CodexClient from "effect-codex-app-server/client";
+import type * as CodexSchema from "effect-codex-app-server/schema";
+import * as Deferred from "effect/Deferred";
+import * as Effect from "effect/Effect";
+import * as Ref from "effect/Ref";
+import * as Schema from "effect/Schema";
+import { REWRITE_RESPONSE_JSON_SCHEMA } from "./rewriteRange.ts";
+
+export class CodexRewriteExecutionError extends Schema.TaggedError<CodexRewriteExecutionError>()(
+  "CodexRewriteExecutionError",
+  {
+    detail: Schema.String,
+    cause: Schema.optional(Schema.Defect()),
+  },
+) {
+  override get message(): string {
+    return this.detail;
+  }
+}
+
+export type CodexHistoryReplaceResult =
+  | { readonly ok: true }
+  | { readonly ok: false; readonly reason: string };
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function parseRewrittenTextFromJson(raw: string): string | null {
+  const trimmed = raw.trim();
+  if (trimmed.length === 0) return null;
+  const fencedMatch = /^```(?:json)?\s*([\s\S]*?)\s*```$/i.exec(trimmed);
+  const candidate = fencedMatch?.[1]?.trim() ?? trimmed;
+  try {
+    const parsed = JSON.parse(candidate);
+    if (isRecord(parsed) && typeof parsed.rewrittenText === "string") {
+      return parsed.rewrittenText;
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+
+export const initializeCodexRewriteClient = Effect.fn("CodexResponseRewrite.initializeClient")(
+  function* (client: CodexClient.CodexAppServerClient["Service"]) {
+    yield* client
+      .request("initialize", {
+        clientInfo: { name: "t3-code", title: "T3 Code", version: "0.0.0" },
+        capabilities: {
+          experimentalApi: true,
+          optOutNotificationMethods: null,
+        },
+      })
+      .pipe(
+        Effect.catchTags({
+          CodexAppServerRequestError: (error) =>
+            error.code === -32600 && error.errorMessage === "Already initialized"
+              ? Effect.void
+              : Effect.fail(error),
+        }),
+        Effect.mapError(
+          (cause) =>
+            new CodexRewriteExecutionError({
+              detail: "Codex app-server の初期化に失敗しました。",
+              cause,
+            }),
+        ),
+      );
+  },
+);
+
+export const runCodexForkedRewrite = Effect.fn("CodexResponseRewrite.runForkedRewrite")(
+  function* (input: {
+    readonly client: CodexClient.CodexAppServerClient["Service"];
+    readonly sourceNativeThreadId: string;
+    readonly model: string;
+    readonly prompt: string;
+  }) {
+    const forkRequest = input.client.request("thread/fork", {
+      threadId: input.sourceNativeThreadId,
+      excludeTurns: true,
+    });
+
+    const forked = yield* forkRequest.pipe(
+      Effect.catchTags({
+        CodexAppServerRequestError: (cause) =>
+          /\bsession \S+ is archived\b|\bcodex unarchive\b/i.test(cause.errorMessage)
+            ? input.client.raw
+                .request("thread/unarchive", { threadId: input.sourceNativeThreadId })
+                .pipe(Effect.andThen(forkRequest))
+            : Effect.fail(cause),
+      }),
+      Effect.mapError(
+        (cause) =>
+          new CodexRewriteExecutionError({
+            detail: "書き直し用のCodexスレッドの複製に失敗しました。",
+            cause,
+          }),
+      ),
+    );
+
+    const forkedThreadId = forked.thread.id;
+    const cleanupFork = input.client
+      .request("thread/archive", { threadId: forkedThreadId })
+      .pipe(Effect.ignore);
+
+    return yield* Effect.gen(function* () {
+      const latestAgentText = yield* Ref.make<string | null>(null);
+      const turnCompleted = yield* Deferred.make<
+        { readonly status: string; readonly errorMessage?: string | undefined },
+        CodexRewriteExecutionError
+      >();
+
+      yield* input.client.handleServerNotification("item/completed", (params) =>
+        Effect.gen(function* () {
+          if (params.threadId !== forkedThreadId) return;
+          if (params.item.type === "agentMessage") {
+            yield* Ref.set(latestAgentText, params.item.text);
+          }
+        }),
+      );
+
+      yield* input.client.handleServerNotification("turn/completed", (params) =>
+        Effect.gen(function* () {
+          if (params.threadId !== forkedThreadId) return;
+          const turnError = params.turn.error;
+          yield* Deferred.succeed(turnCompleted, {
+            status: params.turn.status,
+            ...(turnError?.message ? { errorMessage: turnError.message } : {}),
+          }).pipe(Effect.asVoid);
+        }),
+      );
+
+      yield* input.client
+        .request("turn/start", {
+          threadId: forkedThreadId,
+          model: input.model,
+          input: [{ type: "text", text: input.prompt, text_elements: [] }],
+          outputSchema: REWRITE_RESPONSE_JSON_SCHEMA,
+        })
+        .pipe(
+          Effect.mapError(
+            (cause) =>
+              new CodexRewriteExecutionError({
+                detail: "複製したCodexスレッドへの書き直し依頼の送信に失敗しました。",
+                cause,
+              }),
+          ),
+        );
+
+      const completion = yield* Effect.raceFirst(
+        Deferred.await(turnCompleted),
+        input.client.awaitTermination.pipe(
+          Effect.mapError(
+            (cause) =>
+              new CodexRewriteExecutionError({
+                detail: "複製したCodexスレッドが応答前に終了しました。",
+                cause,
+              }),
+          ),
+        ),
+      );
+
+      if (completion.status !== "completed") {
+        return yield* new CodexRewriteExecutionError({
+          detail:
+            completion.errorMessage ??
+            `Codexの書き直しターンが正常に完了しませんでした（${completion.status}）。`,
+        });
+      }
+
+      const rawText = yield* Ref.get(latestAgentText);
+      const parsed = rawText === null ? null : parseRewrittenTextFromJson(rawText);
+      if (parsed === null) {
+        return yield* new CodexRewriteExecutionError({
+          detail: "Codexの構造化出力から書き直した文章（rewrittenText）を取得できませんでした。",
+        });
+      }
+      return parsed;
+    }).pipe(Effect.ensuring(cleanupFork));
+  },
+);
+
+function convertUserMessageItem(
+  item: Extract<CodexSchema.V2ThreadReadResponse__ThreadItem, { readonly type: "userMessage" }>,
+): Schema.Json {
+  const contentParts: Array<Schema.Json> = [];
+  for (const part of item.content) {
+    if (part.type === "text") {
+      contentParts.push({ type: "input_text", text: part.text });
+    } else if (part.type === "image" && "url" in part) {
+      contentParts.push({ type: "input_image", image_url: part.url });
+    }
+  }
+  return {
+    type: "message",
+    role: "user",
+    content: contentParts.length > 0 ? contentParts : [{ type: "input_text", text: "" }],
+  };
+}
+
+function convertCodexTurnItemsToInjectItems(input: {
+  readonly items: ReadonlyArray<CodexSchema.V2ThreadReadResponse__ThreadItem>;
+  readonly targetIndex: number;
+  readonly rewrittenText: string;
+}): Array<Schema.Json> {
+  const result: Array<Schema.Json> = [];
+  for (let i = 0; i < input.items.length; i += 1) {
+    const item = input.items[i]!;
+    switch (item.type) {
+      case "userMessage": {
+        result.push(convertUserMessageItem(item));
+        break;
+      }
+      case "agentMessage": {
+        result.push({
+          type: "message",
+          role: "assistant",
+          content: [
+            {
+              type: "output_text",
+              text: i === input.targetIndex ? input.rewrittenText : item.text,
+            },
+          ],
+        });
+        break;
+      }
+      case "commandExecution": {
+        result.push(
+          {
+            type: "function_call",
+            call_id: item.id,
+            name: "shell",
+            arguments: JSON.stringify({ command: item.command, cwd: item.cwd }),
+          },
+          {
+            type: "function_call_output",
+            call_id: item.id,
+            output: item.aggregatedOutput ?? "",
+          },
+        );
+        break;
+      }
+      case "mcpToolCall": {
+        result.push(
+          {
+            type: "function_call",
+            call_id: item.id,
+            name: `${item.server}__${item.tool}`,
+            arguments: JSON.stringify(item.arguments),
+          },
+          {
+            type: "function_call_output",
+            call_id: item.id,
+            output: item.error ? JSON.stringify(item.error) : JSON.stringify(item.result ?? ""),
+          },
+        );
+        break;
+      }
+      case "dynamicToolCall": {
+        result.push(
+          {
+            type: "function_call",
+            call_id: item.id,
+            name: item.tool,
+            arguments: JSON.stringify(item.arguments),
+          },
+          {
+            type: "function_call_output",
+            call_id: item.id,
+            output: JSON.stringify(item.contentItems ?? []),
+          },
+        );
+        break;
+      }
+      case "functionCallOutput": {
+        result.push({
+          type: "function_call_output",
+          call_id: item.id,
+          output: typeof item.output === "string" ? item.output : JSON.stringify(item.output),
+        });
+        break;
+      }
+      case "fileChange": {
+        result.push(
+          {
+            type: "function_call",
+            call_id: item.id,
+            name: "apply_patch",
+            arguments: JSON.stringify({ changes: item.changes }),
+          },
+          {
+            type: "function_call_output",
+            call_id: item.id,
+            output: JSON.stringify({ status: item.status }),
+          },
+        );
+        break;
+      }
+      case "webSearch": {
+        result.push(
+          {
+            type: "function_call",
+            call_id: item.id,
+            name: "web_search",
+            arguments: JSON.stringify({ query: item.query }),
+          },
+          {
+            type: "function_call_output",
+            call_id: item.id,
+            output: JSON.stringify(item.results ?? []),
+          },
+        );
+        break;
+      }
+      case "plan": {
+        result.push({
+          type: "message",
+          role: "assistant",
+          content: [{ type: "output_text", text: item.text }],
+        });
+        break;
+      }
+      default:
+        break;
+    }
+  }
+  return result;
+}
+
+export const replaceCodexLatestTurnResponse = Effect.fn(
+  "CodexResponseRewrite.replaceLatestTurnResponse",
+)(function* (input: {
+  readonly client: CodexClient.CodexAppServerClient["Service"];
+  readonly nativeThreadId: string;
+  readonly originalText: string;
+  readonly rewrittenText: string;
+}): Effect.fn.Return<CodexHistoryReplaceResult> {
+  const readResult = yield* input.client
+    .request("thread/read", {
+      threadId: input.nativeThreadId,
+      includeTurns: true,
+    })
+    .pipe(
+      Effect.map((response) => ({ ok: true as const, response })),
+      Effect.orElseSucceed(() => ({
+        ok: false as const,
+        reason: "Codexの会話履歴（thread/read）を読み取れませんでした。",
+      })),
+    );
+  if (!readResult.ok) {
+    return readResult;
+  }
+
+  const turns = readResult.response.thread.turns;
+  const latestTurn = turns[turns.length - 1];
+  if (latestTurn === undefined) {
+    return {
+      ok: false,
+      reason: "Codexの会話履歴に直近のターンが見つかりませんでした。",
+    };
+  }
+
+  const matchedIndices: Array<number> = [];
+  for (let i = 0; i < latestTurn.items.length; i += 1) {
+    const item = latestTurn.items[i];
+    if (item?.type !== "agentMessage") continue;
+    if (item.text === input.originalText || item.text.trim() === input.originalText.trim()) {
+      matchedIndices.push(i);
+    }
+  }
+
+  if (matchedIndices.length === 0) {
+    return {
+      ok: false,
+      reason: "Codexの直近ターンから対象の回答を見つけられませんでした。",
+    };
+  }
+  if (matchedIndices.length > 1) {
+    return {
+      ok: false,
+      reason: "Codexの直近ターンに同じ文面の回答が複数あり、1か所に特定できませんでした。",
+    };
+  }
+
+  const targetIndex = matchedIndices[0]!;
+  const itemsToInject = convertCodexTurnItemsToInjectItems({
+    items: latestTurn.items,
+    targetIndex,
+    rewrittenText: input.rewrittenText,
+  });
+
+  const rollbackOutcome = yield* input.client
+    .request("thread/revert", {
+      threadId: input.nativeThreadId,
+      beforeTurnId: latestTurn.id,
+    })
+    .pipe(
+      Effect.as({ ok: true as const }),
+      Effect.orElseSucceed(() => ({
+        ok: false as const,
+        reason: "Codexの直近ターンの巻き戻し（thread/revert）に失敗しました。",
+      })),
+    );
+  if (!rollbackOutcome.ok) {
+    return rollbackOutcome;
+  }
+
+  return yield* input.client
+    .request("thread/inject_items", {
+      threadId: input.nativeThreadId,
+      items: itemsToInject,
+    })
+    .pipe(
+      Effect.as({ ok: true as const }),
+      Effect.orElseSucceed(() => ({
+        ok: false as const,
+        reason: "Codexへの履歴の再注入（thread/inject_items）に失敗しました。",
+      })),
+    );
+});
