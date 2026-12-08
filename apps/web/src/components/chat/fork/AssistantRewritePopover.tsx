@@ -152,7 +152,7 @@ export function AssistantRewritePopover({
               <T>Cancel</T>
             </Button>
             <Button
-              variant="rewrite"
+              variant="info"
               size="xs"
               disabled={tooLong}
               onPointerDown={(event) => event.preventDefault()}

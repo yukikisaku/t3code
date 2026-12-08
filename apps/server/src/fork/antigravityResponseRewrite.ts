@@ -19,7 +19,7 @@ import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
 import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
-import { ServerConfig } from "../config.ts";
+import * as Config from "../config.ts";
 import {
   applyAntigravityAcpModelSelection,
   makeAntigravityAcpRuntime,
@@ -34,7 +34,11 @@ import {
 } from "../provider/antigravityAuthSupport.ts";
 import * as AntigravityInstallation from "../provider/AntigravityInstallation.ts";
 import * as Settings from "../serverSettings.ts";
-import { buildRewritePrompt, type RewriteSelectionRange } from "./rewriteRange.ts";
+import {
+  buildRewritePrompt,
+  parseRewrittenTextFromJson,
+  type RewriteSelectionRange,
+} from "./rewriteRange.ts";
 
 const MAX_OUTPUT_CHARS = 128_000;
 const ANTIGRAVITY_REWRITE_TIMEOUT = "180 seconds";
@@ -75,167 +79,144 @@ export type AntigravityRewriteRuntime = Pick<
   | "handleUnknownExtRequest"
 >;
 
-export interface AntigravityRewriteRuntimeFactoryShape {
-  readonly open: (input: {
-    readonly providerInstanceId: ProviderInstanceId;
-    readonly cwd: string;
-  }) => Effect.Effect<
-    {
-      readonly runtime: AntigravityRewriteRuntime;
-      readonly profileDirectory: string;
-    },
-    AntigravityRewriteExecutionError,
-    Scope.Scope
-  >;
-}
-
 export class AntigravityRewriteRuntimeFactory extends Context.Service<
   AntigravityRewriteRuntimeFactory,
-  AntigravityRewriteRuntimeFactoryShape
->()("t3/fork/antigravityResponseRewrite/AntigravityRewriteRuntimeFactory") {
-  static readonly layer = Layer.effect(
-    AntigravityRewriteRuntimeFactory,
-    Effect.gen(function* () {
-      const serverConfig = yield* ServerConfig;
-      const serverSettings = yield* Settings.ServerSettingsService;
-      const installation = yield* AntigravityInstallation.AntigravityInstallation;
-      const fileSystem = yield* FileSystem.FileSystem;
-      const path = yield* Path.Path;
-      const digest = yield* Digest.Digest;
-      const random = yield* SecureRandom.SecureRandom;
-      const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
-      const homeDir = yield* HostProcess.HomeDirectory;
-      const hostEnv = yield* HostProcess.Environment;
-
-      return AntigravityRewriteRuntimeFactory.of({
-        open: Effect.fn("AntigravityRewriteRuntimeFactory.open")(function* (input) {
-          const allSettings = yield* serverSettings.getSettings.pipe(
-            Effect.mapError(
-              (cause) =>
-                new AntigravityRewriteExecutionError({
-                  detail: "Antigravityのプロバイダー設定を読み込めませんでした。",
-                  cause,
-                }),
-            ),
-          );
-          const rawConfig = allSettings.providerInstances[input.providerInstanceId]?.config ?? {};
-          const settings = yield* decodeAntigravitySettings(rawConfig).pipe(
-            Effect.mapError(
-              (cause) =>
-                new AntigravityRewriteExecutionError({
-                  detail: "Antigravityのプロバイダー設定が不正です。",
-                  cause,
-                }),
-            ),
-          );
-
-          const auth: AntigravityAuthConfig = {
-            authMethod: settings.authMethod,
-            apiKey: settingsSecretLiteral(settings.apiKey),
-            gcpProject: settings.gcpProject,
-            gcpLocation: settings.gcpLocation,
-          };
-          const authIssue = antigravityAuthConfigIssue(auth);
-          if (authIssue !== null) {
-            return yield* new AntigravityRewriteExecutionError({
-              detail: authIssue,
-            });
-          }
-
-          const directories = yield* resolveAntigravityInstanceDirectories(
-            serverConfig.stateDir,
-            input.providerInstanceId,
-          ).pipe(
-            Effect.provideService(Digest.Digest, digest),
-            Effect.provideService(Path.Path, path),
-            Effect.mapError(
-              (cause) =>
-                new AntigravityRewriteExecutionError({
-                  detail: "Antigravityのプロファイルディレクトリを特定できませんでした。",
-                  cause,
-                }),
-            ),
-          );
-
-          const executable = yield* installation.acquire(settings.binaryPath, hostEnv).pipe(
-            Effect.mapError(
-              (cause) =>
-                new AntigravityRewriteExecutionError({
-                  detail: cause.detail,
-                  cause,
-                }),
-            ),
-          );
-
-          const profile = yield* prepareAntigravityProfile({
-            profileDirectory: directories.profile,
-            baseEnv: hostEnv,
-            auth,
-            userHome: homeDir,
-          }).pipe(
-            Effect.provideService(FileSystem.FileSystem, fileSystem),
-            Effect.provideService(Path.Path, path),
-            Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
-            Effect.mapError(
-              (cause) =>
-                new AntigravityRewriteExecutionError({
-                  detail: "Antigravityプロファイルの準備に失敗しました。",
-                  cause,
-                }),
-            ),
-          );
-
-          const spawn = buildAntigravityAcpSpawnInput({
-            installation: executable,
-            profile,
-            cwd: input.cwd,
-            baseEnv: hostEnv,
-            auth,
-          });
-
-          const runtime = yield* makeAntigravityAcpRuntime({
-            cwd: input.cwd,
-            mcpServers: [],
-            authMethod: auth.authMethod,
-            childProcessSpawner: spawner,
-            spawn,
-          }).pipe(
-            Effect.provideService(SecureRandom.SecureRandom, random),
-            Effect.mapError(
-              (cause) =>
-                new AntigravityRewriteExecutionError({
-                  detail: "Antigravity ACP ランタイムの起動に失敗しました。",
-                  cause,
-                }),
-            ),
-          );
-
-          return { runtime, profileDirectory: directories.profile };
-        }),
-      });
-    }),
-  );
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
-function parseAntigravityRewrittenJson(raw: string): string | null {
-  const trimmed = raw.trim();
-  if (trimmed.length === 0) return null;
-  const fencedMatch = /```(?:json)?\s*([\s\S]*?)\s*```/i.exec(trimmed);
-  const candidate = fencedMatch?.[1]?.trim() ?? trimmed;
-  try {
-    const parsed = JSON.parse(candidate);
-    if (isRecord(parsed) && typeof parsed.rewrittenText === "string") {
-      return parsed.rewrittenText;
-    }
-  } catch {
-    return null;
+  {
+    readonly open: (input: {
+      readonly providerInstanceId: ProviderInstanceId;
+      readonly cwd: string;
+    }) => Effect.Effect<
+      {
+        readonly runtime: AntigravityRewriteRuntime;
+        readonly profileDirectory: string;
+      },
+      AntigravityRewriteExecutionError,
+      Scope.Scope
+    >;
   }
-  return null;
-}
+>()("t3/fork/antigravityResponseRewrite/AntigravityRewriteRuntimeFactory") {}
+
+const make = Effect.gen(function* () {
+  const serverConfig = yield* Config.ServerConfig;
+  const serverSettings = yield* Settings.ServerSettingsService;
+  const installation = yield* AntigravityInstallation.AntigravityInstallation;
+  const fileSystem = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const digest = yield* Digest.Digest;
+  const random = yield* SecureRandom.SecureRandom;
+  const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+  const homeDir = yield* HostProcess.HomeDirectory;
+  const hostEnv = yield* HostProcess.Environment;
+
+  return AntigravityRewriteRuntimeFactory.of({
+    open: Effect.fn("AntigravityRewriteRuntimeFactory.open")(function* (input) {
+      const allSettings = yield* serverSettings.getSettings.pipe(
+        Effect.mapError(
+          (cause) =>
+            new AntigravityRewriteExecutionError({
+              detail: "Antigravityのプロバイダー設定を読み込めませんでした。",
+              cause,
+            }),
+        ),
+      );
+      const rawConfig = allSettings.providerInstances[input.providerInstanceId]?.config ?? {};
+      const settings = yield* decodeAntigravitySettings(rawConfig).pipe(
+        Effect.mapError(
+          (cause) =>
+            new AntigravityRewriteExecutionError({
+              detail: "Antigravityのプロバイダー設定が不正です。",
+              cause,
+            }),
+        ),
+      );
+
+      const auth: AntigravityAuthConfig = {
+        authMethod: settings.authMethod,
+        apiKey: settingsSecretLiteral(settings.apiKey),
+        gcpProject: settings.gcpProject,
+        gcpLocation: settings.gcpLocation,
+      };
+      const authIssue = antigravityAuthConfigIssue(auth);
+      if (authIssue !== null) {
+        return yield* new AntigravityRewriteExecutionError({
+          detail: authIssue,
+        });
+      }
+
+      const directories = yield* resolveAntigravityInstanceDirectories(
+        serverConfig.stateDir,
+        input.providerInstanceId,
+      ).pipe(
+        Effect.provideService(Digest.Digest, digest),
+        Effect.provideService(Path.Path, path),
+        Effect.mapError(
+          (cause) =>
+            new AntigravityRewriteExecutionError({
+              detail: "Antigravityのプロファイルディレクトリを特定できませんでした。",
+              cause,
+            }),
+        ),
+      );
+
+      const executable = yield* installation.acquire(settings.binaryPath, hostEnv).pipe(
+        Effect.mapError(
+          (cause) =>
+            new AntigravityRewriteExecutionError({
+              detail: "Antigravity実行ファイルの取得に失敗しました。",
+              cause,
+            }),
+        ),
+      );
+
+      const profile = yield* prepareAntigravityProfile({
+        profileDirectory: directories.profile,
+        baseEnv: hostEnv,
+        auth,
+        userHome: homeDir,
+      }).pipe(
+        Effect.provideService(FileSystem.FileSystem, fileSystem),
+        Effect.provideService(Path.Path, path),
+        Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+        Effect.mapError(
+          (cause) =>
+            new AntigravityRewriteExecutionError({
+              detail: "Antigravityプロファイルの準備に失敗しました。",
+              cause,
+            }),
+        ),
+      );
+
+      const spawn = buildAntigravityAcpSpawnInput({
+        installation: executable,
+        profile,
+        cwd: input.cwd,
+        baseEnv: hostEnv,
+        auth,
+      });
+
+      const runtime = yield* makeAntigravityAcpRuntime({
+        cwd: input.cwd,
+        mcpServers: [],
+        authMethod: auth.authMethod,
+        childProcessSpawner: spawner,
+        spawn,
+      }).pipe(
+        Effect.provideService(SecureRandom.SecureRandom, random),
+        Effect.mapError(
+          (cause) =>
+            new AntigravityRewriteExecutionError({
+              detail: "Antigravity ACP ランタイムの起動に失敗しました。",
+              cause,
+            }),
+        ),
+      );
+
+      return { runtime, profileDirectory: directories.profile };
+    }),
+  });
+});
+
+export const layer = Layer.effect(AntigravityRewriteRuntimeFactory, make);
 
 function buildAntigravityOneShotPrompt(input: {
   readonly originalUserPrompt?: string | undefined;
@@ -260,7 +241,7 @@ function buildAntigravityOneShotPrompt(input: {
 export const runAntigravityOneShotRewrite = Effect.fn(
   "AntigravityResponseRewrite.runOneShotRewrite",
 )(function* (input: {
-  readonly runtimeFactory: AntigravityRewriteRuntimeFactoryShape;
+  readonly runtimeFactory: AntigravityRewriteRuntimeFactory["Service"];
   readonly providerInstanceId: ProviderInstanceId;
   readonly model: string;
   readonly originalUserPrompt?: string | undefined;
@@ -438,7 +419,7 @@ export const runAntigravityOneShotRewrite = Effect.fn(
       }
 
       const rawOutput = yield* Ref.get(output);
-      const parsed = parseAntigravityRewrittenJson(rawOutput);
+      const parsed = parseRewrittenTextFromJson(rawOutput);
       if (parsed === null) {
         return yield* new AntigravityRewriteExecutionError({
           detail:
