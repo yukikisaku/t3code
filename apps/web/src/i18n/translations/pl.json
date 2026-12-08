@@ -17295,7 +17295,12 @@
     [
       "count",
       "plural",
-      { "few": "sekundy", "many": "sekund", "one": "sekunda", "other": "sekundy" }
+      {
+        "few": "sekundy",
+        "many": "sekund",
+        "one": "sekunda",
+        "other": "sekundy"
+      }
     ]
   ],
   "ec045fc4902f8611": "Interwał sprawdzania stanu dostawcy",
@@ -25067,5 +25072,26 @@
   "020d18c320e5dd3f": "Przenieś niżej",
   "f706aecb14cff5d5": ["Wejście: ", ["tokens"], ", ", ["cached"], " z pamięci podręcznej"],
   "4dfea773d58f15a8": ["Wejście: ", ["tokens"]],
-  "a9de1f058a7e1f55": ["Wyjście: ", ["tokens"]]
+  "a9de1f058a7e1f55": ["Wyjście: ", ["tokens"]],
+  "3b1430c0a7ead884": "Rewrite selected text",
+  "ed8a427a655b8893": "Rewrite",
+  "d9dd1bb05042fa11": "Rewriting…",
+  "9a7c134d631a1f28": "Rewrite this response",
+  "198bfdca5eb453e1": "Rewrite this response",
+  "b287f5dae1456520": "Rewrite instruction",
+  "3492955d68abc860": "Add an optional rewrite instruction...",
+  "e417b2801e7776cd": [
+    "Instructions can contain up to",
+    " ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " characters."
+  ],
+  "006decd1d64a45a0": "Rewrite",
+  "14488bc6a66f1688": "Could not rewrite this response.",
+  "b7a8682ddb511d67": "Rewrite failed",
+  "1d84957d8ba3ef61": "Rewrote using fallback mode",
+  "78ced814fb2db052": "Provider-specific history replacement was unavailable, so the next turn will start a fresh session with the updated history."
 }

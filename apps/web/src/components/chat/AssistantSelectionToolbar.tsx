@@ -6,7 +6,7 @@ import {
   type ScopedThreadRef,
 } from "@t3tools/contracts";
 import { useGT } from "gt-react";
-import { MessagesSquareIcon, QuoteIcon, Volume2Icon } from "lucide-react";
+import { MessagesSquareIcon, PencilLineIcon, QuoteIcon, Volume2Icon } from "lucide-react";
 import { use, useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { resolveShortcutCommand, type ShortcutMatchContext } from "~/keybindings";
@@ -34,6 +34,9 @@ export function AssistantSelectionToolbar({
   getShortcutContext,
   onAskInSideChat,
   readFromHere,
+  // フォーク: 直近ターンの回答選択時に Rewrite を Cite の隣へ表示する
+  rewritableMessageId,
+  onRewriteSelection,
 }: {
   viewport: HTMLElement | null;
   threadRef: ScopedThreadRef;
@@ -46,6 +49,10 @@ export function AssistantSelectionToolbar({
     readonly canRead: (messageId: MessageId) => boolean;
     readonly read: (messageId: MessageId, node: Node, offset: number) => void;
   };
+  rewritableMessageId?: MessageId | null;
+  onRewriteSelection?:
+    | ((citation: AssistantCitation, sourceAnchor: AssistantCitationSourceAnchor) => void)
+    | undefined;
 }) {
   const [selection, setSelection] = useState<{
     citation: AssistantCitation;
@@ -245,7 +252,19 @@ export function AssistantSelectionToolbar({
     view.getSelection()?.removeAllRanges();
     dismiss();
   };
-  if (!onCite && !onAskInSideChat && !readable) return null;
+  // フォーク: 古いターンや実行中の回答を壊さないよう対象を直近ターンへ絞る
+  const canRewrite =
+    !tooLong &&
+    rewritableMessageId != null &&
+    messageId === rewritableMessageId &&
+    onRewriteSelection !== undefined;
+  const rewrite = () => {
+    if (!canRewrite) return;
+    onRewriteSelection(selection.citation, selection.sourceAnchor);
+    view.getSelection()?.removeAllRanges();
+    dismiss();
+  };
+  if (!onCite && !onAskInSideChat && !readable && !canRewrite) return null;
   return createPortal(
     <div
       ref={toolbarRef}
@@ -288,6 +307,18 @@ export function AssistantSelectionToolbar({
         <Button type="button" size="sm" variant="ghost" onClick={read}>
           <Volume2Icon aria-hidden="true" />
           {gt`Read from here`}
+        </Button>
+      ) : null}
+      {canRewrite ? (
+        <Button
+          type="button"
+          size="sm"
+          variant="ghost"
+          aria-label={gt`Rewrite selected text`}
+          onClick={rewrite}
+        >
+          <PencilLineIcon aria-hidden="true" />
+          {gt({ context: "verb, button that rewrites the selected text" })`Rewrite`}
         </Button>
       ) : null}
     </div>,

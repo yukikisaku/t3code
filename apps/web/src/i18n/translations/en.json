@@ -15751,7 +15751,16 @@
   "e05df18a60c4310e": "Shared policy",
   "1a242d5421628927": "Controls whether background work may run after a subscribed interval fires.",
   "77fdf9a4e5c0285d": "Refresh remote branch status in the background.",
-  "f611fca39aa67e8f": [["count", "plural", { "one": "second", "other": "seconds" }]],
+  "f611fca39aa67e8f": [
+    [
+      "count",
+      "plural",
+      {
+        "one": "second",
+        "other": "seconds"
+      }
+    ]
+  ],
   "ec045fc4902f8611": "Provider health interval",
   "bae66b38e31db722": "Refresh provider availability, versions, and auth state. Model catalog updates follow Provider update checks.",
   "4105164e21ea3baf": "Host power monitor",
@@ -23121,5 +23130,26 @@
   "020d18c320e5dd3f": "Move down",
   "f706aecb14cff5d5": ["Input: ", ["tokens"], ", ", ["cached"], " cached"],
   "4dfea773d58f15a8": ["Input: ", ["tokens"]],
-  "a9de1f058a7e1f55": ["Output: ", ["tokens"]]
+  "a9de1f058a7e1f55": ["Output: ", ["tokens"]],
+  "3b1430c0a7ead884": "Rewrite selected text",
+  "ed8a427a655b8893": "Rewrite",
+  "d9dd1bb05042fa11": "Rewriting…",
+  "9a7c134d631a1f28": "Rewrite this response",
+  "198bfdca5eb453e1": "Rewrite this response",
+  "b287f5dae1456520": "Rewrite instruction",
+  "3492955d68abc860": "Add an optional rewrite instruction...",
+  "e417b2801e7776cd": [
+    "Instructions can contain up to",
+    " ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " characters."
+  ],
+  "006decd1d64a45a0": "Rewrite",
+  "14488bc6a66f1688": "Could not rewrite this response.",
+  "b7a8682ddb511d67": "Rewrite failed",
+  "1d84957d8ba3ef61": "Rewrote using fallback mode",
+  "78ced814fb2db052": "Provider-specific history replacement was unavailable, so the next turn will start a fresh session with the updated history."
 }
