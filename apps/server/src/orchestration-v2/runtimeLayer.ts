@@ -73,8 +73,8 @@ import * as TaskFolderStore from "../workspace/TaskFolderStore.ts";
 // フォーク: 回答の書き直し（Rewrite）サービスと各プロバイダーランナー
 import * as ClaudeAdapterV2 from "./Adapters/ClaudeAdapterV2.ts";
 import * as CodexAdapterV2 from "./Adapters/CodexAdapterV2.ts";
-import { AntigravityRewriteRuntimeFactory } from "../fork/antigravityResponseRewrite.ts";
-import { ResponseRewriteService } from "../fork/ResponseRewriteService.ts";
+import * as AntigravityResponseRewrite from "../fork/antigravityResponseRewrite.ts";
+import * as ResponseRewriteService from "../fork/ResponseRewriteService.ts";
 
 export const layerEventInfrastructure = Layer.mergeAll(
   OrchestrationEventStore.layer,
@@ -477,7 +477,7 @@ export const layerProduction = Layer.mergeAll(
         IdAllocator.layer,
         ClaudeAdapterV2.layerQueryRunner,
         CodexAdapterV2.layerAppServerClientFactory,
-        AntigravityRewriteRuntimeFactory.layer,
+        AntigravityResponseRewrite.layer,
       ),
     ),
   ),

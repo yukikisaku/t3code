@@ -24,6 +24,7 @@ import type * as CodexError from "effect-codex-app-server/errors";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
@@ -44,12 +45,9 @@ import { ProjectStoreV2 } from "../orchestration-v2/ProjectStore.ts";
 import { ProviderSessionManagerV2 } from "../orchestration-v2/ProviderSessionManager.ts";
 import { ThreadCommandExecutor } from "../orchestration-v2/ThreadCommandExecutor.ts";
 import * as Settings from "../serverSettings.ts";
-import {
-  AntigravityRewriteRuntimeFactory,
-  type AntigravityRewriteRuntime,
-  type AntigravityRewriteRuntimeFactoryShape,
-} from "./antigravityResponseRewrite.ts";
-import { ResponseRewriteService } from "./ResponseRewriteService.ts";
+import * as AntigravityResponseRewrite from "./antigravityResponseRewrite.ts";
+import type { AntigravityRewriteRuntime } from "./antigravityResponseRewrite.ts";
+import * as ResponseRewriteService from "./ResponseRewriteService.ts";
 
 const NodeFsLayer = Layer.mergeAll(NodeFileSystem.layer, NodePlatformPath.layer);
 
@@ -354,6 +352,11 @@ function makeFakeCodexClientFactory(options: {
                   },
                 };
               }
+              if (method === "thread/resume") {
+                return {
+                  thread: { id: (payload as { readonly threadId: string }).threadId, turns: [] },
+                };
+              }
               if (method === "thread/revert") {
                 return {
                   thread: { id: (payload as { readonly threadId: string }).threadId, turns: [] },
@@ -373,7 +376,7 @@ function makeFakeAntigravityFactory(options: {
   readonly structuredOutputText: string;
   readonly capturedPrompts?: Array<string> | undefined;
   readonly capturedModels?: Array<string> | undefined;
-}): AntigravityRewriteRuntimeFactoryShape {
+}): AntigravityResponseRewrite.AntigravityRewriteRuntimeFactory["Service"] {
   return {
     open: () =>
       Effect.sync(() => {
@@ -452,6 +455,8 @@ function makeFakeAntigravityFactory(options: {
 
 function makeTestLayer(options: {
   readonly projection: OrchestrationV2ThreadProjection;
+  readonly getProjection?: () => OrchestrationV2ThreadProjection;
+  readonly onClaudeOpen?: Effect.Effect<void>;
   readonly tempDir: string;
   readonly structuredOutputText: string;
   readonly claudeErrorResult?: string;
@@ -499,7 +504,7 @@ function makeTestLayer(options: {
   const fakeRunner: ClaudeAgentSdkQueryRunnerShape = {
     allocateSessionId: Effect.succeed("unused"),
     forkSession: () => Effect.succeed({ sessionId: "forked-sess-temp" }),
-    open: () => Effect.succeed(fakeSession),
+    open: () => (options.onClaudeOpen ?? Effect.void).pipe(Effect.as(fakeSession)),
     subagentLaunchToolUseId: () => Effect.succeed(null),
     subagentModel: () => Effect.succeed(null),
     assertComplete: Effect.void,
@@ -521,7 +526,7 @@ function makeTestLayer(options: {
           }),
         ),
         Layer.succeed(
-          AntigravityRewriteRuntimeFactory,
+          AntigravityResponseRewrite.AntigravityRewriteRuntimeFactory,
           makeFakeAntigravityFactory({
             profileDirectory: options.tempDir,
             structuredOutputText: options.structuredOutputText,
@@ -530,7 +535,10 @@ function makeTestLayer(options: {
           }),
         ),
         Layer.succeed(ProjectionStoreV2, {
-          getThreadProjection: () => Effect.succeed(options.projection),
+          getThreadProjection: () =>
+            Effect.sync(() =>
+              options.getProjection ? options.getProjection() : options.projection,
+            ),
         } as never),
         Layer.succeed(ProjectStoreV2, {
           get: () => Effect.succeedSome({ workspaceRoot: options.tempDir }),
@@ -591,7 +599,7 @@ describe("ResponseRewriteService", () => {
         const tempDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-rewrite-svc-" });
 
         const busyExit = yield* Effect.gen(function* () {
-          const service = yield* ResponseRewriteService;
+          const service = yield* ResponseRewriteService.ResponseRewriteService;
           return yield* Effect.result(
             service.rewriteAssistantResponse({
               threadId: ThreadId.make("thread-1"),
@@ -615,7 +623,7 @@ describe("ResponseRewriteService", () => {
         }
 
         const oldTurnExit = yield* Effect.gen(function* () {
-          const service = yield* ResponseRewriteService;
+          const service = yield* ResponseRewriteService.ResponseRewriteService;
           return yield* Effect.result(
             service.rewriteAssistantResponse({
               threadId: ThreadId.make("thread-1"),
@@ -666,7 +674,7 @@ describe("ResponseRewriteService", () => {
           const releasedSessionIds: Array<ProviderSessionId> = [];
 
           const result = yield* Effect.gen(function* () {
-            const service = yield* ResponseRewriteService;
+            const service = yield* ResponseRewriteService.ResponseRewriteService;
             return yield* service.rewriteAssistantResponse({
               threadId: ThreadId.make("thread-1"),
               messageId: MessageId.make("msg-assistant-2"),
@@ -729,7 +737,7 @@ describe("ResponseRewriteService", () => {
           const releasedSessionIds: Array<ProviderSessionId> = [];
 
           const result = yield* Effect.gen(function* () {
-            const service = yield* ResponseRewriteService;
+            const service = yield* ResponseRewriteService.ResponseRewriteService;
             return yield* service.rewriteAssistantResponse({
               threadId: ThreadId.make("thread-1"),
               messageId: MessageId.make("msg-assistant-2"),
@@ -785,7 +793,7 @@ describe("ResponseRewriteService", () => {
 
           const writtenEvents: Array<OrchestrationV2DomainEvent> = [];
           const exit = yield* Effect.gen(function* () {
-            const service = yield* ResponseRewriteService;
+            const service = yield* ResponseRewriteService.ResponseRewriteService;
             return yield* Effect.result(
               service.rewriteAssistantResponse({
                 threadId: ThreadId.make("thread-1"),
@@ -808,7 +816,8 @@ describe("ResponseRewriteService", () => {
           expect(exit._tag).toBe("Failure");
           if (exit._tag === "Failure") {
             expect(exit.failure.code).toBe("rewrite_failed");
-            expect(exit.failure.detail).toContain("rate limit exceeded");
+            expect(exit.failure.detail).not.toContain("rate limit exceeded");
+            expect(exit.failure.cause).toBeDefined();
           }
           expect(writtenEvents).toEqual([]);
           expect(yield* fs.readFileString(jsonlPath)).toBe(originalJsonl);
@@ -829,7 +838,7 @@ describe("ResponseRewriteService", () => {
           const releasedSessionIds: Array<ProviderSessionId> = [];
 
           const nativeResult = yield* Effect.gen(function* () {
-            const service = yield* ResponseRewriteService;
+            const service = yield* ResponseRewriteService.ResponseRewriteService;
             return yield* service.rewriteAssistantResponse({
               threadId: ThreadId.make("thread-1"),
               messageId: MessageId.make("msg-assistant-2"),
@@ -894,6 +903,7 @@ describe("ResponseRewriteService", () => {
             "turn/start",
             "thread/archive",
             "thread/read",
+            "thread/resume",
             "thread/revert",
             "thread/inject_items",
           ]);
@@ -906,7 +916,7 @@ describe("ResponseRewriteService", () => {
           const fallbackCalls: Array<{ readonly method: string; readonly payload: unknown }> = [];
           const fallbackEvents: Array<OrchestrationV2DomainEvent> = [];
           const fallbackResult = yield* Effect.gen(function* () {
-            const service = yield* ResponseRewriteService;
+            const service = yield* ResponseRewriteService.ResponseRewriteService;
             return yield* service.rewriteAssistantResponse({
               threadId: ThreadId.make("thread-1"),
               messageId: MessageId.make("msg-assistant-2"),
@@ -957,7 +967,7 @@ describe("ResponseRewriteService", () => {
           const releasedSessionIds: Array<ProviderSessionId> = [];
 
           const result = yield* Effect.gen(function* () {
-            const service = yield* ResponseRewriteService;
+            const service = yield* ResponseRewriteService.ResponseRewriteService;
             return yield* service.rewriteAssistantResponse({
               threadId: ThreadId.make("thread-1"),
               messageId: MessageId.make("msg-assistant-2"),
@@ -1001,6 +1011,82 @@ describe("ResponseRewriteService", () => {
               ? ptEvent.payload.nativeMetadata?.forkRewriteNeedsFreshSession
               : undefined,
           ).toBe(true);
+        }),
+      ).pipe(Effect.provide(NodeFsLayer)),
+  );
+
+  it.effect(
+    "reports isRewriting while in flight and skips provider history mutation if thread becomes busy before commit lock",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const path = yield* Path.Path;
+          const tempDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-rewrite-lock-" });
+          const projectDir = path.join(tempDir, "projects", "proj");
+          yield* fs.makeDirectory(projectDir, { recursive: true });
+          const jsonlPath = path.join(projectDir, "claude-sess-1.jsonl");
+          const originalJsonl = `${JSON.stringify({
+            type: "assistant",
+            uuid: "a2",
+            message: { role: "assistant", content: [{ type: "text", text: "元の回答" }] },
+          })}\n`;
+          yield* fs.writeFileString(jsonlPath, originalJsonl);
+
+          const enteredOpen = yield* Deferred.make<void>();
+          const releaseOpen = yield* Deferred.make<void>();
+          let currentProjection = makeProjection({ assistantText: "元の回答" });
+          const writtenEvents: Array<OrchestrationV2DomainEvent> = [];
+
+          const outcome = yield* Effect.gen(function* () {
+            const service = yield* ResponseRewriteService.ResponseRewriteService;
+            const threadId = ThreadId.make("thread-1");
+            expect(service.isRewriting(threadId)).toBe(false);
+
+            const fiber = yield* Effect.forkChild(
+              Effect.result(
+                service.rewriteAssistantResponse({
+                  threadId,
+                  messageId: MessageId.make("msg-assistant-2"),
+                }),
+              ),
+            );
+
+            yield* Deferred.await(enteredOpen);
+            expect(service.isRewriting(threadId)).toBe(true);
+
+            // Simulate a concurrent turn becoming active before the commit lock re-verifies state.
+            currentProjection = makeProjection({
+              assistantText: "元の回答",
+              runStatus: "running",
+            });
+            yield* Deferred.succeed(releaseOpen, undefined);
+
+            const exit = yield* Fiber.join(fiber);
+            expect(service.isRewriting(threadId)).toBe(false);
+            return exit;
+          }).pipe(
+            Effect.provide(
+              makeTestLayer({
+                projection: currentProjection,
+                getProjection: () => currentProjection,
+                onClaudeOpen: Deferred.succeed(enteredOpen, undefined).pipe(
+                  Effect.andThen(Deferred.await(releaseOpen)),
+                ),
+                tempDir,
+                structuredOutputText: "書き直し後の回答",
+                writtenEvents,
+                releasedSessionIds: [],
+              }),
+            ),
+          );
+
+          expect(outcome._tag).toBe("Failure");
+          if (outcome._tag === "Failure") {
+            expect(outcome.failure.code).toBe("thread_busy");
+          }
+          expect(writtenEvents).toEqual([]);
+          expect(yield* fs.readFileString(jsonlPath)).toBe(originalJsonl);
         }),
       ).pipe(Effect.provide(NodeFsLayer)),
   );

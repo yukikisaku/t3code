@@ -46,11 +46,9 @@ import * as ProviderSessionManager from "../orchestration-v2/ProviderSessionMana
 import * as ProviderReplayHarness from "../orchestration-v2/testkit/ProviderReplayHarness.ts";
 import { ThreadCommandExecutor } from "../orchestration-v2/ThreadCommandExecutor.ts";
 import * as Settings from "../serverSettings.ts";
-import {
-  AntigravityRewriteRuntimeFactory,
-  type AntigravityRewriteRuntime,
-} from "./antigravityResponseRewrite.ts";
-import { ResponseRewriteService } from "./ResponseRewriteService.ts";
+import * as AntigravityResponseRewrite from "./antigravityResponseRewrite.ts";
+import type { AntigravityRewriteRuntime } from "./antigravityResponseRewrite.ts";
+import * as ResponseRewriteService from "./ResponseRewriteService.ts";
 
 const NodeFsLayer = Layer.mergeAll(NodeFileSystem.layer, NodePlatformPath.layer);
 
@@ -362,7 +360,7 @@ function runRewriteAgainstHarness(options: {
     };
 
     return yield* Effect.gen(function* () {
-      const rewriteService = yield* ResponseRewriteService;
+      const rewriteService = yield* ResponseRewriteService.ResponseRewriteService;
       return yield* rewriteService.rewriteAssistantResponse({
         threadId: options.threadId,
         messageId: options.messageId,
@@ -379,7 +377,10 @@ function runRewriteAgainstHarness(options: {
               Layer.succeed(CodexAppServerClientFactory, {
                 open: () => Effect.die("unused"),
               }),
-              Layer.succeed(AntigravityRewriteRuntimeFactory, fakeAntigravityFactory),
+              Layer.succeed(
+                AntigravityResponseRewrite.AntigravityRewriteRuntimeFactory,
+                fakeAntigravityFactory,
+              ),
               Layer.succeed(ProjectionStoreV2, {
                 getThreadProjection: (id: ThreadId) => orchestrator.getThreadProjection(id),
               } as never),

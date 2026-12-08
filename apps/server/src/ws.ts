@@ -255,7 +255,7 @@ import * as ManagedProjectFolders from "./project/ManagedProjectFolders.ts";
 import * as ThreadWorkspaceService from "./project/ThreadWorkspaceService.ts";
 // フォーク: 回答の書き直し（Rewrite）サービス
 import { ForkRewriteAssistantResponseError } from "@t3tools/contracts";
-import { ResponseRewriteService } from "./fork/ResponseRewriteService.ts";
+import * as ResponseRewriteService from "./fork/ResponseRewriteService.ts";
 import { mutateProjectWithClone } from "./project/ProjectMutation.ts";
 import * as ProjectCloneTracker from "./project/ProjectCloneTracker.ts";
 import * as RepositoryIdentityResolver from "./project/RepositoryIdentityResolver.ts";
@@ -1575,7 +1575,9 @@ export const layerWsRpc = (
       const managedFolders = yield* ManagedProjectFolders.ManagedProjectFolders;
       const threadWorkspace = yield* ThreadWorkspaceService.ThreadWorkspaceService;
       // フォーク: 既存の WS テスト層を壊さないよう任意依存で取得する
-      const responseRewrite = yield* Effect.serviceOption(ResponseRewriteService);
+      const responseRewrite = yield* Effect.serviceOption(
+        ResponseRewriteService.ResponseRewriteService,
+      );
       const eventLoopMonitor = yield* EventLoopMonitor.EventLoopMonitor;
       const threadSearch = yield* ThreadSearch.ThreadSearch;
 
