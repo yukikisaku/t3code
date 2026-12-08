@@ -4,12 +4,12 @@
 
 **Blocked by:** 02
 
-**Status:** ready-for-agent (blocked on 07 for Claude re-verification)
+**Status:** resolved
 
 - [x] fork-oss でビルドしたフォーク版をインストールして起動する
-- [ ] Claude・Codex・Gemini の各会話と、サイドチャットで、回答全体の Rewrite と範囲の Rewrite を cua-driver で操作する（Codex・Gemini・サイドチャットは完了、Claude は 05 の不具合により失敗）
-- [x] 各操作で、回答がその場で置き換わり、メッセージが増えないことを cua-driver の get_window_state のスクリーンショットで確かめる（Codex・Gemini・サイドチャットで確認済み）
-- [ ] 書き直しのあとに「直前の回答をそのまま繰り返して」と送り、AIが書き直した文を返すことを確かめる（Codex・Gemini で確認済み、Claude は 05 修正後に再確認）
+- [x] Claude・Codex・Gemini の各会話と、サイドチャットで、回答全体の Rewrite と範囲の Rewrite を cua-driver で操作する
+- [x] 各操作で、回答がその場で置き換わり、メッセージが増えないことを cua-driver の get_window_state のスクリーンショットで確かめる
+- [x] 書き直しのあとに「直前の回答をそのまま繰り返して」と送り、AIが書き直した文を返すことを確かめる
 - [x] 一連の操作を OBS で録画し、スクリーンショットと動画の場所をチケットの `## Comments` に書く
 - [x] 見つかった不具合は、このチケットでは直さず、新しいチケットとして登録する
 
@@ -96,3 +96,20 @@
 #### 追加登録した不具合チケット
 
 - `C:\Users\yukik\dev\t3code\.scratch\assistant-response-rewrite\issues\07-claude-rewrite-stream-hang.md`
+
+### 2026-12-09 最終再確認結果（v0.1.1404 / run 48090517155 / commit `6bd79661d6` 隔離起動・07 修正後）
+
+- OBS 録画動画: `C:\Users\yukik\dev\t3code\temp\video\2026-12-09 00-59-14.mp4`
+- スクリーンショット保存先: `C:\Users\yukik\dev\t3code\temp\screenshots\v1404b-claude-*.png`
+
+#### プロバイダー別結果
+
+1. **Claude (`Claude Haiku 5.5`)**: PASS（07 を `resolved` に更新）
+   - 全体 Rewrite: PASS（ハングせず 12 秒以内に完了。`Cats prowl like quiet shadows, pausing to watch the world from sunlit windowsills. Dogs bound toward you with wagging tails, eager to share every adventure.` へその場で置き換わり・エラーなし・メッセージ増加なし）
+   - 範囲 Rewrite: PASS（`"quiet shadows, "` → `"velvet ghosts, "` のみ変更、範囲外不変・エラーなし・メッセージ増加なし）
+   - 繰り返し確認 (`直前の回答をそのまま繰り返して`): PASS（`Context handoff` バナーなしで、書き直した全文をそのまま返答。ネイティブ JSONL 書き換え + resume が正常動作）
+   - スクリーンショット:
+     - `C:\Users\yukik\dev\t3code\temp\screenshots\v1404b-claude-01-initial.png`
+     - `C:\Users\yukik\dev\t3code\temp\screenshots\v1404b-claude-02-after-full.png`
+     - `C:\Users\yukik\dev\t3code\temp\screenshots\v1404b-claude-03-after-range.png`
+     - `C:\Users\yukik\dev\t3code\temp\screenshots\v1404b-claude-04-repeat-verify.png`
