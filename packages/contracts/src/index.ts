@@ -82,3 +82,5 @@ export * from "./settingsSecretValue.ts";
 export * from "./clientRpcPermissions.ts";
 
 export * from "./readAloud.ts";
+// フォーク: 回答の書き直し（Rewrite）用のコントラクト
+export * from "./forkRewrite.ts";

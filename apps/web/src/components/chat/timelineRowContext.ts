@@ -108,6 +108,10 @@ export interface TimelineRowSharedState {
   onWorktreeSetupWorkLocally: (() => void) | null;
   onOpenWorktreeSetupTerminal: ((terminalId: string) => void) | null;
   workGroupViewState: WorkGroupViewState;
+  // フォーク: 上流の行コンポーネントから別モジュールの入力欄へ委譲する
+  onOpenRewrite?:
+    | ((input: { readonly messageId: MessageId; readonly anchorElement: HTMLElement }) => void)
+    | undefined;
 }
 
 export interface TimelineRowActivityState {
@@ -121,6 +125,9 @@ export interface TimelineRowActivityState {
   latestRunId: RunId | null;
   backgroundWorktreeSetup: WorktreeSetupSnapshot | null;
   liveAnswerPreview: string | null;
+  // フォーク: Rewrite 可能な直近回答IDと書き直し中の回答ID
+  rewritableMessageId?: MessageId | null;
+  rewritingMessageId?: MessageId | null;
 }
 
 export const TimelineRowCtx = createContext<TimelineRowSharedState>(null!);

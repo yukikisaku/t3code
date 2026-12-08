@@ -648,6 +648,15 @@ export function createThreadEnvironmentAtoms<R, E>(
   };
   return {
     ...commands,
+    // フォーク: 直近の回答の書き直し（Rewrite）RPC コマンド
+    forkRewriteAssistantResponse: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:commands:thread:fork-rewrite-assistant-response",
+      tag: WS_METHODS.forkRewriteAssistantResponse,
+      concurrency: {
+        mode: "serial",
+        key: ({ environmentId, input }) => `${environmentId}:${input.threadId}`,
+      },
+    }),
     regenerateTitle,
     rowActionsAtom,
     mcpSignedInAtom,

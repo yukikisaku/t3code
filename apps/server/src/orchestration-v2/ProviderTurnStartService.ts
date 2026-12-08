@@ -2180,8 +2180,14 @@ export const layer: Layer.Layer<
               handoff.toProviderThreadId === providerThread.id &&
               handoff.strategy === "manual_context",
           );
+        // フォーク: 直接差し替え不可だったときは既存の回復経路で新しいセッションへ切り替える
+        const rewriteNeedsFreshSession =
+          providerThread.nativeMetadata?.forkRewriteNeedsFreshSession === true;
         const resumed = yield* Effect.result(
-          uncertainDelivery || nativeSessionLacksKeptTurns || rejectedHistory
+          uncertainDelivery ||
+            nativeSessionLacksKeptTurns ||
+            rejectedHistory ||
+            rewriteNeedsFreshSession
             ? Effect.fail(
                 new ProviderAdapter.ProviderAdapterTurnStartError({
                   driver: session.driver,
@@ -2192,7 +2198,9 @@ export const layer: Layer.Layer<
                     ? "Uncertain native history injection"
                     : nativeSessionLacksKeptTurns
                       ? "Native session holds none of the kept conversation"
-                      : "Rejected native history",
+                      : rewriteNeedsFreshSession
+                        ? "Response rewrite requested fresh native session"
+                        : "Rejected native history",
                 }),
               )
             : session.resumeThread({
@@ -2302,7 +2310,15 @@ export const layer: Layer.Layer<
             runtimePolicy: resolvedRuntimePolicy,
             providerSessionId,
             // Clear the native ref to force a fresh session while preserving row identity.
-            existingProviderThread: { ...providerThread, nativeThreadRef: null },
+            // フォーク: Rewrite の予備方式フラグを解除して新しいセッションを開始する
+            existingProviderThread: {
+              ...providerThread,
+              nativeThreadRef: null,
+              nativeMetadata:
+                providerThread.nativeMetadata === null
+                  ? null
+                  : { ...providerThread.nativeMetadata, forkRewriteNeedsFreshSession: undefined },
+            },
             // A fresh session that never loaded the broken history needs no replacement.
             ...(opensFreshSession && resumed._tag === "Failure"
               ? {}

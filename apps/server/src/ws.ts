@@ -279,6 +279,9 @@ import * as ProjectService from "./project/ProjectService.ts";
 import { threadWorkspaceRoot } from "./project/threadWorkspaceRoot.ts";
 import * as ManagedProjectFolders from "./project/ManagedProjectFolders.ts";
 import * as ThreadWorkspaceService from "./project/ThreadWorkspaceService.ts";
+// フォーク: 回答の書き直し（Rewrite）サービス
+import { ForkRewriteAssistantResponseError } from "@t3tools/contracts";
+import { ResponseRewriteService } from "./fork/ResponseRewriteService.ts";
 import { mutateProjectWithClone } from "./project/ProjectMutation.ts";
 import * as ProjectCloneTracker from "./project/ProjectCloneTracker.ts";
 import * as RepositoryIdentityResolver from "./project/RepositoryIdentityResolver.ts";
@@ -2011,6 +2014,8 @@ export const layerWsRpc = (
       const projectService = yield* ProjectService.ProjectService;
       const managedFolders = yield* ManagedProjectFolders.ManagedProjectFolders;
       const threadWorkspace = yield* ThreadWorkspaceService.ThreadWorkspaceService;
+      // フォーク: 既存の WS テスト層を壊さないよう任意依存で取得する
+      const responseRewrite = yield* Effect.serviceOption(ResponseRewriteService);
       const eventLoopMonitor = yield* EventLoopMonitor.EventLoopMonitor;
       const threadSearch = yield* ThreadSearch.ThreadSearch;
 
@@ -3905,6 +3910,18 @@ export const layerWsRpc = (
                 (cause) => new OrchestrationDispatchCommandError({ message: cause.message, cause }),
               ),
             ),
+        // フォーク: 直近の回答の書き直し（Rewrite）RPC ハンドラー
+        [WS_METHODS.forkRewriteAssistantResponse]: (input) =>
+          Option.match(responseRewrite, {
+            onNone: () =>
+              Effect.fail(
+                new ForkRewriteAssistantResponseError({
+                  code: "rewrite_failed",
+                  detail: "書き直しサービスが利用できません。",
+                }),
+              ),
+            onSome: (service) => service.rewriteAssistantResponse(input),
+          }),
         [WS_METHODS.projectsCreateFromThread]: (input) =>
           threadWorkspace
             .promote(input)

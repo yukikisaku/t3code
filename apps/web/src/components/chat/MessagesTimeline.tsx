@@ -30,6 +30,7 @@ import { deriveTimelineMinimapItems } from "./timelineMinimapItems";
 import {
   type AssistantCitation,
   type EnvironmentId,
+  type ForkRewriteAssistantSelection,
   type MessageId,
   type OrchestrationV2TurnItem,
   type RunAttemptId,
@@ -37,6 +38,11 @@ import {
   type RunId,
   ThreadId,
 } from "@t3tools/contracts";
+// フォーク: Rewrite 入力ポップオーバー
+import {
+  AssistantRewritePopover,
+  type AssistantRewriteRequest,
+} from "./fork/AssistantRewritePopover";
 import { parseScopedThreadKey } from "@t3tools/client-runtime/environment";
 import { resolveWorkGroupScrollAnchor } from "@t3tools/client-runtime/work-log/scroll-anchor";
 import type { WorkflowOpening } from "@t3tools/client-runtime/state/subagentRuntime";
@@ -335,6 +341,15 @@ interface MessagesTimelineProps {
   onSendAppMessage?: (text: string) => Promise<void>;
   onRunShellCommand?: (command: string) => void;
   isRevertingCheckpoint: boolean;
+  // フォーク: 回答の書き直し（Rewrite）状態とコールバック
+  rewritingMessageId?: MessageId | null;
+  onRewriteResponse?:
+    | ((input: {
+        readonly messageId: MessageId;
+        readonly instruction: string;
+        readonly selection?: ForkRewriteAssistantSelection;
+      }) => void)
+    | undefined;
   onImageExpand: (preview: ExpandedImagePreview) => void;
   onFileOpen?: (attachment: ChatFileAttachment) => void;
   onFileDownload?: (attachment: ChatFileAttachment) => void;
@@ -449,6 +464,9 @@ const ConversationTimeline = memo(function ConversationTimeline({
   onSendAppMessage,
   onRunShellCommand,
   isRevertingCheckpoint,
+  // フォーク: 回答の書き直し（Rewrite）props
+  rewritingMessageId = null,
+  onRewriteResponse,
   onImageExpand,
   onFileOpen = NOOP_OPEN_ATTACHMENT,
   onFileDownload = NOOP_OPEN_ATTACHMENT,
@@ -1366,7 +1384,42 @@ const ConversationTimeline = memo(function ConversationTimeline({
     onWorktreeSetupWorkLocally: onWorktreeSetupWorkLocally ?? null,
     onOpenWorktreeSetupTerminal: onOpenWorktreeSetupTerminal ?? null,
     workGroupViewState,
+    // フォーク: タイムラインの行アクションから入力欄の状態へ橋渡しする
+    onOpenRewrite: onRewriteResponse
+      ? ({ messageId, anchorElement }) =>
+          setRewriteRequest({ kind: "full", messageId, anchorElement })
+      : undefined,
   };
+  // フォーク: Rewrite 入力ポップオーバーの状態と直近ターンの書き直し対象ID
+  const [rewriteRequest, setRewriteRequest] = useState<AssistantRewriteRequest | null>(null);
+  const rewritableMessageId = (() => {
+    if (
+      isWorking ||
+      runningRunId != null ||
+      isRevertingCheckpoint ||
+      rewritingMessageId !== null ||
+      !canOperateThread ||
+      !onRewriteResponse ||
+      latestRun === null
+    ) {
+      return null;
+    }
+    for (let i = rows.length - 1; i >= 0; i -= 1) {
+      const row = rows[i];
+      if (
+        row !== undefined &&
+        row.kind === "message" &&
+        row.message.role === "assistant" &&
+        !row.message.streaming &&
+        row.message.text.trim().length > 0 &&
+        row.projectedItem?.item.type === "assistant_message" &&
+        row.projectedItem.item.runId === latestRun.runId
+      ) {
+        return row.message.id;
+      }
+    }
+    return null;
+  })();
   const compactionAwaitingRow =
     isCompacting &&
     !rows.some(
@@ -1393,6 +1446,9 @@ const ConversationTimeline = memo(function ConversationTimeline({
     latestRunId: latestRun?.runId ?? null,
     liveAnswerPreview:
       isWorking && toolCallVisibility === "zen" ? liveAnswerPreview(timelineEntries) : null,
+    // フォーク: Rewrite 対象IDと書き直し中IDをアクティビティコンテキストへ渡す
+    rewritableMessageId,
+    rewritingMessageId,
   };
   // Mounted in both the empty and filled timeline so a thread's first turn
   // starts from a baseline instead of a fresh, silent region.
@@ -1722,6 +1778,36 @@ const ConversationTimeline = memo(function ConversationTimeline({
                   ? { onAskInSideChat: onAskAssistantTextInSideChat }
                   : {})}
                 {...(readFromHere ? { readFromHere } : {})}
+                // フォーク: 直近ターンの回答選択時に Rewrite ボタンを表示
+                rewritableMessageId={rewritableMessageId}
+                {...(onRewriteResponse
+                  ? {
+                      onRewriteSelection: (
+                        citation: AssistantCitation,
+                        sourceAnchor: AssistantCitationSourceAnchor,
+                      ) => {
+                        setRewriteRequest({
+                          kind: "selection",
+                          messageId: citation.messageId,
+                          selection: {
+                            text: citation.text,
+                            start: citation.start,
+                            end: citation.end,
+                            prefix: citation.prefix,
+                            suffix: citation.suffix,
+                          },
+                          sourceAnchor,
+                        });
+                      },
+                    }
+                  : {})}
+              />
+            ) : null}
+            {onRewriteResponse ? (
+              <AssistantRewritePopover
+                request={rewriteRequest}
+                onClose={() => setRewriteRequest(null)}
+                onSubmit={onRewriteResponse}
               />
             ) : null}
             <LegendList<MessagesTimelineRow>

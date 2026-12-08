@@ -5,6 +5,12 @@ import {
   OrchestrationV2SearchThreadsInput,
   OrchestrationV2SearchThreadsResult,
 } from "./orchestrationV2.ts";
+// フォーク: 回答の書き直し（Rewrite）RPC のスキーマ
+import {
+  ForkRewriteAssistantResponseError,
+  ForkRewriteAssistantResponseInput,
+  ForkRewriteAssistantResponseResult,
+} from "./forkRewrite.ts";
 import { OrchestrationDispatchCommandError } from "./orchestrationDispatch.ts";
 import {
   AgentMcpServers,
@@ -528,6 +534,8 @@ export const WS_METHODS = {
   projectsCreateNew: "projects.createNew",
   projectsCreateFromThread: "projects.createFromThread",
   threadsMoveWorkspace: "threads.moveWorkspace",
+  // フォーク: 上流の命令群と衝突しないよう独立した名前空間で公開する
+  forkRewriteAssistantResponse: "fork.rewriteAssistantResponse",
 
   shellOpenInEditor: "shell.openInEditor",
 
@@ -1832,6 +1840,13 @@ const WsThreadsMoveWorkspaceRpc = Rpc.make(WS_METHODS.threadsMoveWorkspace, {
   error: Schema.Union([OrchestrationDispatchCommandError, EnvironmentAuthorizationError]),
 });
 
+// フォーク: 上流の Orchestrator を肥大化させず専用サービスへ直接届ける
+const WsForkRewriteAssistantResponseRpc = Rpc.make(WS_METHODS.forkRewriteAssistantResponse, {
+  payload: ForkRewriteAssistantResponseInput,
+  success: ForkRewriteAssistantResponseResult,
+  error: Schema.Union([ForkRewriteAssistantResponseError, EnvironmentAuthorizationError]),
+});
+
 const WsShellOpenInEditorRpc = Rpc.make(WS_METHODS.shellOpenInEditor, {
   payload: LaunchEditorInput,
   error: Schema.Union([ExternalLauncherError, EnvironmentAuthorizationError]),
@@ -2856,6 +2871,8 @@ export const WsRpcGroup = RpcGroup.make(
   WsProjectsCreateNewRpc,
   WsProjectsCreateFromThreadRpc,
   WsThreadsMoveWorkspaceRpc,
+  // フォーク: 直近の回答の書き直し（Rewrite）RPC
+  WsForkRewriteAssistantResponseRpc,
   WsProjectsWriteFileRpc,
   WsProjectsMutateRpc,
   WsShellOpenInEditorRpc,
