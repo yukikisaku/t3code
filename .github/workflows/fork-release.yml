@@ -13,6 +13,16 @@ on:
         description: "アプリのバージョン（例: 0.1.1401）"
         required: true
         type: string
+      platforms:
+        description: "ビルド対象OS（検証ビルド時は win で macOS ランナー待ちを省ける。all 以外はリリースしない）"
+        required: false
+        default: all
+        type: choice
+        options:
+          - all
+          - win
+          - linux
+          - mac
 
 concurrency:
   group: fork-release
@@ -161,6 +171,8 @@ jobs:
   desktop_linux_x64:
     name: Desktop Linux x64
     needs: [config, build_bundle]
+    # win ビルドも WSL 用に Linux CLI アーカイブを同梱するため含める。
+    if: inputs.platforms == 'all' || inputs.platforms == 'linux' || inputs.platforms == 'win'
     uses: ./.github/workflows/release-desktop.yml
     with:
       version: ${{ inputs.version }}
@@ -186,6 +198,7 @@ jobs:
   desktop_win_x64:
     name: Desktop Windows x64
     needs: [config, build_bundle]
+    if: inputs.platforms == 'all' || inputs.platforms == 'win'
     uses: ./.github/workflows/release-desktop.yml
     with:
       version: ${{ inputs.version }}
@@ -209,6 +222,7 @@ jobs:
   desktop_mac_arm64:
     name: Desktop macOS arm64
     needs: [config, build_bundle]
+    if: inputs.platforms == 'all' || inputs.platforms == 'mac'
     uses: ./.github/workflows/release-desktop.yml
     with:
       version: ${{ inputs.version }}
@@ -233,6 +247,7 @@ jobs:
   release:
     name: Publish GitHub Release
     needs: [config, desktop_linux_x64, desktop_win_x64, desktop_mac_arm64]
+    if: inputs.platforms == 'all'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     permissions:
