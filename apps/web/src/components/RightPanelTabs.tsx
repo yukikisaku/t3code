@@ -141,6 +141,9 @@ export interface RightPanelTabsProps {
   mode: PreviewPanelMode;
   maximized?: boolean;
   open?: boolean;
+  /** フォーク: パネルが開いたら追加メニューを開く要求。処理後に onAddSurfaceMenuRequestHandled で解除する。 */
+  addSurfaceMenuRequested?: boolean;
+  onAddSurfaceMenuRequestHandled?: () => void;
   restoreFocusOnUnmount?: (origin: HTMLElement | null) => HTMLElement | null;
   keybindings: ResolvedKeybindingsConfig;
   getShortcutContext: () => ShortcutMatchContext;
@@ -1416,6 +1419,19 @@ export function RightPanelTabs({ ref, ...props }: RightPanelTabsProps) {
       unsubscribe?.();
     };
   }, [props.open, canAddSurface]);
+
+  const addSurfaceMenuRequestPending =
+    props.open !== false && props.addSurfaceMenuRequested === true;
+  if (addSurfaceMenuRequestPending && canAddSurface && !addSurfaceMenuOpen) {
+    setAddSurfaceMenuOpen(true);
+  }
+  const onAddSurfaceMenuRequestHandled = useEffectEvent(() =>
+    props.onAddSurfaceMenuRequestHandled?.(),
+  );
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- フォーク: 親の shortcut 要求はメニューを開いた後に親側で解除する
+  useEffect(() => {
+    if (addSurfaceMenuRequestPending) onAddSurfaceMenuRequestHandled();
+  }, [addSurfaceMenuRequestPending]);
 
   const handleAddSurfaceMenuKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
     const action = surfaceShortcutActionForKey(addSurfaceActions, event.nativeEvent);
