@@ -112,7 +112,8 @@ const make = Effect.fn("makeProviderInstallation")(function* () {
         detail: "Choose managed setup to install Codex in T3 Code.",
       });
     }
-    if (managedOnly && config.binaryPath && (!isCodex || config.binaryPath !== "codex")) {
+    // フォーク: Antigravity はカスタムパス（管理版を呼ぶ中継スクリプト）のままでも管理版を更新できるようにする
+    if (managedOnly && config.binaryPath && isCodex && config.binaryPath !== "codex") {
       return yield* new ProviderSetupError({
         instanceId,
         operation,
