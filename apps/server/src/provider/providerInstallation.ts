@@ -249,10 +249,8 @@ const make = Effect.fn("makeProviderInstallation")(function* () {
       }
       return { driver, route: vendorRoute("claudeAgent", env) };
     }
-    const config = yield* decodeAntigravitySettings(entry?.config ?? {}).pipe(
-      Effect.mapError(invalidConfig),
-    );
-    if (refuseCustomExecutable && config.binaryPath) return yield* customExecutable();
+    yield* decodeAntigravitySettings(entry?.config ?? {}).pipe(Effect.mapError(invalidConfig));
+    // フォーク: Antigravity はカスタムパス（管理版を呼ぶ中継スクリプト）のままでも管理版を更新できるようにする
     return { driver, route: antigravityRoute(env) };
   });
 
