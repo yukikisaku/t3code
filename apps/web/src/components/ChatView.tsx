@@ -2845,6 +2845,8 @@ export default function ChatView(props: ChatViewProps) {
     addPullRequestSurfaceStable,
     addPullRequestsSurfaceStable,
     addSubagentsSurfaceStable,
+    addSurfaceMenuRequested,
+    onAddSurfaceMenuRequestHandledStable,
     closePreviewPanelStable,
     copyRightPanelFilePathStable,
     createBrowserSurface,
@@ -4740,6 +4742,8 @@ export default function ChatView(props: ChatViewProps) {
           sheetAnimationDurationMs={panelAnimationsActive ? panelAnimationDurationMs : 0}
           onCloseSheet={closePreviewPanelStable}
           open={rightPanelOpen}
+          addSurfaceMenuRequested={addSurfaceMenuRequested}
+          onAddSurfaceMenuRequestHandled={onAddSurfaceMenuRequestHandledStable}
           keybindings={keybindings}
           getShortcutContext={getShortcutContextStable}
           maximized={rightPanelMaximized}
