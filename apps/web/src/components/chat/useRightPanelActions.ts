@@ -12,7 +12,7 @@ import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { sideThreadComposer, sideThreadKindOf } from "@t3tools/client-runtime/side-thread";
 import { readThreadShell } from "../../state/entities";
 import { scopedThreadKey } from "@t3tools/client-runtime/environment";
-import { useEffect } from "react";
+import { useEffect, useState } from "react";
 import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
@@ -247,6 +247,11 @@ export function useRightPanelActions(input: RightPanelActionsInput) {
     focusActivePanelTerminal(activeThreadRef);
   };
   const toggleRightPanelStable = useStableCallback(toggleRightPanel);
+  // フォーク: 閉じた右パネルで rightPanel.new を押したら、開いてから追加メニューを出す。
+  const [addSurfaceMenuRequested, setAddSurfaceMenuRequested] = useState(false);
+  const onAddSurfaceMenuRequestHandledStable = useStableCallback(() =>
+    setAddSurfaceMenuRequested(false),
+  );
   const toggleThreadPanel = () => {
     if (!activeThreadRef) return;
     const store = useRightPanelStore.getState();
@@ -341,10 +346,19 @@ export function useRightPanelActions(input: RightPanelActionsInput) {
     },
     "threadPanel.toggle": () => toggleThreadPanel(),
     "diff.toggle": () => onToggleDiff(),
+    // An open panel's tabs handle the shortcut themselves.
+    "rightPanel.new": ({ event }) => {
+      if (rightPanelOpen || !activeThreadRef) return false;
+      if (event.repeat) return;
+      setAddSurfaceMenuRequested(true);
+      toggleRightPanel();
+    },
   } satisfies ChatShortcutCommands;
 
   return {
     shortcuts,
+    addSurfaceMenuRequested,
+    onAddSurfaceMenuRequestHandledStable,
     activateRightPanelSurfaceStable,
     addDeviceSurfaceStable,
     addDiffSurfaceStable,
