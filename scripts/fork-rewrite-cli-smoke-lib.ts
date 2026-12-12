@@ -132,6 +132,30 @@ export interface ManagedAntigravityCli {
   readonly executablePath: string;
 }
 
+/**
+ * T3 Code が Antigravity インスタンスごとに作るプロファイル（GEMINI_HOME）のうち、
+ * Google のサインインが保存されているものを返す。
+ */
+export async function resolveAntigravitySignedInProfile(t3BaseDir: string): Promise<string | null> {
+  const root = NodePath.join(t3BaseDir, "userdata", "providers", "antigravity");
+  let entries: ReadonlyArray<string>;
+  try {
+    entries = await NodeFSP.readdir(root);
+  } catch {
+    return null;
+  }
+  for (const entry of [...entries].toSorted()) {
+    const profile = NodePath.join(root, entry);
+    try {
+      await NodeFSP.access(NodePath.join(profile, "antigravity-acp", "antigravity-oauth-token"));
+      return profile;
+    } catch {
+      // サインインのないプロファイルは飛ばす
+    }
+  }
+  return null;
+}
+
 export async function resolveManagedAntigravityCli(input: {
   readonly t3BaseDir: string;
   readonly platform: NodeJS.Platform;
@@ -182,8 +206,15 @@ export function verifyRepeatedResponse(input: {
   readonly originalMarker: string;
   readonly rewrittenMarker: string;
 }): { readonly ok: boolean; readonly detail: string } {
-  const hasRewritten = input.repeatedText.includes(input.rewrittenMarker);
-  const hasOriginal = input.repeatedText.includes(input.originalMarker);
+  // 回答として繰り返した最初の行だけを見る。依頼文には元の合言葉が入っているので、
+  // モデルが後ろに「依頼と違う」と補足しても、書き直しは効いている。
+  const answerLine =
+    input.repeatedText
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .find((line) => line.length > 0) ?? "";
+  const hasRewritten = answerLine.includes(input.rewrittenMarker);
+  const hasOriginal = answerLine.includes(input.originalMarker);
   if (hasRewritten && !hasOriginal) {
     return { ok: true, detail: "書き直し後の文が返却された" };
   }
