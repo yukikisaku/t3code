@@ -228,6 +228,13 @@ describe("fork-rewrite-cli-smoke", () => {
       rewrittenMarker: "REWRITTEN_MARKER_123",
     });
     expect(mixed.ok).toBe(false);
+
+    const withRemark = verifyRepeatedResponse({
+      repeatedText: "REWRITTEN_MARKER_123\n\n（依頼された合言葉 ORIGINAL_MARKER_123 と違います）",
+      originalMarker: "ORIGINAL_MARKER_123",
+      rewrittenMarker: "REWRITTEN_MARKER_123",
+    });
+    expect(withRemark.ok).toBe(true);
   });
 
   it("fork-oss の log.txt 形式で通知ログを追記できる", async () => {
