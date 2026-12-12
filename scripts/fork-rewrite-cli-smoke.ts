@@ -12,6 +12,7 @@ import * as Effect from "effect/Effect";
 import {
   CLI_PROVIDERS,
   appendForkOssLog,
+  resolveAntigravitySignedInProfile,
   resolveManagedAntigravityCli,
   rewriteClaudeSmokeJsonl,
   runWeeklyRewriteCliSmoke,
@@ -255,9 +256,10 @@ class JsonRpcLineClient {
   private readonly listeners: Array<(message: Record<string, unknown>) => void> = [];
   private readonly child: NodeChildProcess.ChildProcessWithoutNullStreams;
 
-  constructor(command: string, args: ReadonlyArray<string>, cwd: string) {
+  constructor(command: string, args: ReadonlyArray<string>, cwd: string, env?: NodeJS.ProcessEnv) {
     this.child = NodeChildProcess.spawn(command, [...args], {
       cwd,
+      ...(env ? { env } : {}),
       stdio: ["pipe", "pipe", "pipe"],
       windowsHide: true,
     });
@@ -333,7 +335,16 @@ async function smokeCodex(): Promise<{ readonly ok: boolean; readonly detail: st
       capabilities: { experimentalApi: true, optOutNotificationMethods: null },
     });
 
-    const started = (await client.request("thread/start", { cwd: tempDir })) as {
+    // 普段の config.toml のモデルがこのアカウントで使えない場合でも確かめられるよう、
+    // T3 Code と同じく model/list の既定モデルを明示する。
+    const models = (await client.request("model/list", {})) as {
+      data?: ReadonlyArray<{ model?: string; isDefault?: boolean }>;
+    };
+    const model = (models.data?.find((entry) => entry.isDefault) ?? models.data?.[0])?.model;
+    const started = (await client.request("thread/start", {
+      cwd: tempDir,
+      ...(model ? { model } : {}),
+    })) as {
       thread?: { id?: string };
     };
     const threadId = started.thread?.id;
@@ -435,7 +446,29 @@ async function smokeAntigravity(
   const markerId = NodeCrypto.randomUUID().slice(0, 8);
   const originalMarker = `ORIGINAL_MARKER_${markerId}`;
   const rewrittenMarker = `REWRITTEN_MARKER_${markerId}`;
-  const client = new JsonRpcLineClient(executable, ["--acp"], tempDir);
+  // T3 Code 本体（antigravityAuthSupport の antigravityEnvironment）と同じく、インスタンスの
+  // プロファイルを GEMINI_HOME にし、OS のキーリングではなくファイルのサインインを使わせる。
+  const profile = await resolveAntigravitySignedInProfile(t3BaseDir);
+  if (!profile) {
+    return {
+      ok: false,
+      detail:
+        "T3 Code の Antigravity プロファイルにサインインがありません（T3 Code でサインインする）",
+    };
+  }
+  const client = new JsonRpcLineClient(
+    executable,
+    // CLI は --app-data-dir を --gemini-dir の下につなぐ（絶対パスでも）。
+    ["acp", "--gemini-dir", profile, "--app-data-dir", "antigravity-acp"],
+    tempDir,
+    {
+      ...process.env,
+      GEMINI_HOME: profile,
+      AGY_ACP_FORCE_FILE_STORAGE: "1",
+      AGY_CLI_DISABLE_AUTO_UPDATE: "true",
+      SSH_CONNECTION: process.env.SSH_CONNECTION || "127.0.0.1 0 127.0.0.1 0",
+    },
+  );
 
   try {
     await client.request("initialize", {
@@ -443,6 +476,8 @@ async function smokeAntigravity(
       clientInfo: { name: "t3-rewrite-smoke", version: "0.0.0" },
       clientCapabilities: {},
     });
+    // T3 Code 本体（AntigravityAcpSupport の authenticateEagerly）と同じく、先に認証する。
+    await client.request("authenticate", { methodId: "oauth-personal" });
 
     const promptInFreshSession = async (promptText: string): Promise<string> => {
       const created = (await client.request("session/new", {
