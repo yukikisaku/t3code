@@ -1,4 +1,6 @@
 import { MAC_PERMISSION_SETTINGS_URLS } from "../permissions/MacPermission.ts";
+// フォーク: 確認リンクを裏で送る
+import { isLocalActionLink, requestLocalActionLink } from "../fork/localActionLinks.ts";
 import {
   isLocalEditorFileUrl,
   REMOTE_CAPABLE_EDITOR_IDS,
@@ -89,12 +91,16 @@ export const make = ElectronShell.of({
     return Option.match(parseSafeExternalUrl(rawUrl), {
       onNone: () => Effect.succeed(false),
       onSome: (externalUrl) =>
-        Effect.promise(() =>
-          Electron.shell.openExternal(externalUrl).then(
+        Effect.promise(async () => {
+          // フォーク: 確認リンク（localhost:47230-47239）はブラウザーを開かずに裏で送る
+          if (isLocalActionLink(externalUrl) && (await requestLocalActionLink(externalUrl))) {
+            return true;
+          }
+          return Electron.shell.openExternal(externalUrl).then(
             () => true,
             () => false,
-          ),
-        ),
+          );
+        }),
     });
   }),
   openSystemSettings: Effect.fn("ElectronShell.openSystemSettings")(function (pane) {
