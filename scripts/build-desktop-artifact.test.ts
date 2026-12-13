@@ -328,6 +328,16 @@ it.layer(NodeServices.layer)("build-desktop-artifact", (it) => {
         "mac",
         "dmg",
         "0.0.33",
+        true,
+        false,
+        undefined,
+        undefined,
+      );
+      // フォーク: 署名なしの Mac は更新を適用できないので、更新フィードを持たない。
+      const unsignedRelease = yield* createBuildConfig(
+        "mac",
+        "dmg",
+        "0.0.33",
         false,
         false,
         undefined,
@@ -346,6 +356,7 @@ it.layer(NodeServices.layer)("build-desktop-artifact", (it) => {
 
       assert.isNull(preview.publish);
       assert.isNull(previewChannel.publish);
+      assert.isNull(unsignedRelease.publish);
       assert.deepStrictEqual(release.publish, [
         {
           provider: "github",
