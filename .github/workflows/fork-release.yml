@@ -4,7 +4,8 @@ name: Fork release
 # fork-oss（~/.claude/skills/fork-oss）の `build` が、バージョンを決めてこのワークフローを起動する。
 # アプリ内のアップデートは GITHUB_REPOSITORY（このフォーク）のリリースを取りに行く。
 # 署名しないので、Windows は SmartScreen の警告が出る。Mac は仮の署名（ad hoc）になり、アプリ内の
-# アップデートが使えないので、fork-oss の `install` で入れ直す。
+# アップデートが使えないので、ビルドで更新フィードを持たせず（アプリ内の更新は無効）、fork-oss の
+# `install` で入れ直す。
 
 on:
   workflow_dispatch:
@@ -274,7 +275,7 @@ jobs:
           set -euo pipefail
           cd release-assets
           rm -f builder-debug.yml
-          # Mac は署名がなくアプリ内の更新に失敗するので、更新の案内が出ないようマニフェストを置かない。
+          # 署名なしの Mac は更新フィードを持たずマニフェストもできないが、念のため置かない。
           rm -f *-mac*.yml
           for manifest in *-win-x64.yml; do
             mv "$manifest" "${manifest%-win-x64.yml}.yml"
