@@ -158,4 +158,7 @@ Read the matching doc before changing code in that area; code review enforces th
 
 ## memory
 
-- T3 Codeを閉じると途中で止まってしまうような作業は、`claude -p` で外部の会話を作成して委任する。
+- T3 Codeを閉じると途中で止まってしまうような作業は、タスクスケジューラから`claude -p` で外部の子会話を作成して委任する。
+
+外部の子会話への指示はメッセージに加えてつぎの指示を付け足す（<thread id> は `$env:T3CODE_THREAD_ID` の値に置き換えて渡す）
+"作業が終わったら`C:\Users\yukik\.t3\bin\t3.cmd thread send <thread id> "<メッセージ>"` で親会話とやり取りして"
