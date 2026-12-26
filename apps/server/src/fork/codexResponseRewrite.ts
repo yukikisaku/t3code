@@ -1,10 +1,17 @@
 import type * as CodexClient from "effect-codex-app-server/client";
 import type * as CodexSchema from "effect-codex-app-server/schema";
+import * as Clock from "effect/Clock";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
+import * as Option from "effect/Option";
 import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
-import { parseRewrittenTextFromJson, REWRITE_RESPONSE_JSON_SCHEMA } from "./rewriteRange.ts";
+import {
+  isRecord,
+  parseRewrittenTextFromJson,
+  REWRITE_RESPONSE_JSON_SCHEMA,
+} from "./rewriteRange.ts";
 
 export class CodexRewriteExecutionError extends Schema.TaggedError<CodexRewriteExecutionError>()(
   "CodexRewriteExecutionError",
@@ -308,6 +315,160 @@ function convertCodexTurnItemsToInjectItems(input: {
   return result;
 }
 
+type CodexRolloutRewriteResult =
+  | { readonly ok: true; readonly jsonlContent: string }
+  | { readonly ok: false; readonly reason: string };
+
+function extractCodexRolloutAssistantText(record: Record<string, unknown>): string | null {
+  if (record.type !== "response_item" || !isRecord(record.payload)) return null;
+  if (record.payload.type !== "message" || record.payload.role !== "assistant") return null;
+  const content = record.payload.content;
+  if (!Array.isArray(content)) return null;
+  const textParts: Array<string> = [];
+  for (const block of content) {
+    if (isRecord(block) && block.type === "output_text" && typeof block.text === "string") {
+      textParts.push(block.text);
+    }
+  }
+  return textParts.length > 0 ? textParts.join("") : null;
+}
+
+function replaceCodexRolloutAssistantText(
+  record: Record<string, unknown>,
+  rewrittenText: string,
+): Record<string, unknown> {
+  const payload = record.payload as Record<string, unknown>;
+  const content = payload.content;
+  if (!Array.isArray(content)) return record;
+
+  let replacedFirstText = false;
+  const nextContent: Array<unknown> = [];
+  for (const block of content) {
+    if (isRecord(block) && block.type === "output_text" && typeof block.text === "string") {
+      if (!replacedFirstText) {
+        nextContent.push({ ...block, text: rewrittenText });
+        replacedFirstText = true;
+      }
+      continue;
+    }
+    nextContent.push(block);
+  }
+  return {
+    ...record,
+    payload: {
+      ...payload,
+      content: nextContent,
+    },
+  };
+}
+
+function rewriteCodexRolloutJsonl(input: {
+  readonly jsonlContent: string;
+  readonly originalText: string;
+  readonly rewrittenText: string;
+}): CodexRolloutRewriteResult {
+  const hasTrailingNewline = input.jsonlContent.endsWith("\n");
+  const rawLines = input.jsonlContent.split("\n");
+  if (hasTrailingNewline && rawLines.length > 0 && rawLines[rawLines.length - 1] === "") {
+    rawLines.pop();
+  }
+
+  const matchedIndices: Array<number> = [];
+  const parsedByIndex = new Map<number, Record<string, unknown>>();
+
+  for (let i = 0; i < rawLines.length; i += 1) {
+    const line = rawLines[i];
+    if (line === undefined || line.trim().length === 0) continue;
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(line);
+    } catch {
+      continue;
+    }
+    if (!isRecord(parsed)) continue;
+    const text = extractCodexRolloutAssistantText(parsed);
+    if (text === null) continue;
+    if (text === input.originalText || text.trim() === input.originalText.trim()) {
+      matchedIndices.push(i);
+      parsedByIndex.set(i, parsed);
+    }
+  }
+
+  if (matchedIndices.length === 0) {
+    return {
+      ok: false,
+      reason: "Codexのセッション記録（rollout JSONL）から対象の回答を見つけられませんでした。",
+    };
+  }
+  if (matchedIndices.length > 1) {
+    return {
+      ok: false,
+      reason:
+        "Codexのセッション記録（rollout JSONL）に同じ文面の回答が複数あり、1か所に特定できませんでした。",
+    };
+  }
+
+  const targetIndex = matchedIndices[0]!;
+  const targetRecord = parsedByIndex.get(targetIndex)!;
+  const updatedRecord = replaceCodexRolloutAssistantText(targetRecord, input.rewrittenText);
+  const nextLines = [...rawLines];
+  nextLines[targetIndex] = JSON.stringify(updatedRecord);
+
+  return {
+    ok: true,
+    jsonlContent: `${nextLines.join("\n")}${hasTrailingNewline ? "\n" : ""}`,
+  };
+}
+
+const rewriteCodexRolloutFile = Effect.fn("CodexResponseRewrite.rewriteRolloutFile")(
+  function* (input: {
+    readonly rolloutPath: string;
+    readonly originalText: string;
+    readonly rewrittenText: string;
+  }): Effect.fn.Return<CodexHistoryReplaceResult> {
+    const fileSystemOption = yield* Effect.serviceOption(FileSystem.FileSystem);
+    if (Option.isNone(fileSystemOption)) {
+      return {
+        ok: false,
+        reason:
+          "Codexのセッション記録（rollout JSONL）を読み取るためのファイルシステムが利用できませんでした。",
+      };
+    }
+    const fileSystem = fileSystemOption.value;
+
+    const content = yield* fileSystem.readFileString(input.rolloutPath).pipe(Effect.option);
+    if (Option.isNone(content)) {
+      return {
+        ok: false,
+        reason: "Codexのセッション記録ファイル（rollout JSONL）を読み取れませんでした。",
+      };
+    }
+
+    const rewritten = rewriteCodexRolloutJsonl({
+      jsonlContent: content.value,
+      originalText: input.originalText,
+      rewrittenText: input.rewrittenText,
+    });
+    if (!rewritten.ok) {
+      return rewritten;
+    }
+
+    const nowMillis = yield* Clock.currentTimeMillis;
+    const tempPath = `${input.rolloutPath}.rewrite-tmp-${nowMillis}`;
+    return yield* Effect.gen(function* () {
+      yield* fileSystem.writeFileString(tempPath, rewritten.jsonlContent);
+      yield* fileSystem.rename(tempPath, input.rolloutPath);
+    }).pipe(
+      Effect.onError(() => fileSystem.remove(tempPath, { force: true }).pipe(Effect.ignore)),
+      Effect.as({ ok: true as const }),
+      Effect.orElseSucceed(() => ({
+        ok: false as const,
+        reason: "Codexのセッション記録ファイル（rollout JSONL）の書き込みに失敗しました。",
+      })),
+    );
+  },
+);
+
 export const replaceCodexLatestTurnResponse = Effect.fn(
   "CodexResponseRewrite.replaceLatestTurnResponse",
 )(function* (input: {
@@ -332,34 +493,48 @@ export const replaceCodexLatestTurnResponse = Effect.fn(
     return readResult;
   }
 
+  const rolloutPath =
+    typeof readResult.response.thread.path === "string" &&
+    readResult.response.thread.path.trim().length > 0
+      ? readResult.response.thread.path.trim()
+      : undefined;
+
   const turns = readResult.response.thread.turns;
   const latestTurn = turns[turns.length - 1];
-  if (latestTurn === undefined) {
-    return {
-      ok: false,
-      reason: "Codexの会話履歴に直近のターンが見つかりませんでした。",
-    };
-  }
-
   const matchedIndices: Array<number> = [];
-  for (let i = 0; i < latestTurn.items.length; i += 1) {
-    const item = latestTurn.items[i];
-    if (item?.type !== "agentMessage") continue;
-    if (item.text === input.originalText || item.text.trim() === input.originalText.trim()) {
-      matchedIndices.push(i);
+  if (latestTurn !== undefined) {
+    for (let i = 0; i < latestTurn.items.length; i += 1) {
+      const item = latestTurn.items[i];
+      if (item?.type !== "agentMessage") continue;
+      if (item.text === input.originalText || item.text.trim() === input.originalText.trim()) {
+        matchedIndices.push(i);
+      }
     }
   }
 
-  if (matchedIndices.length === 0) {
-    return {
-      ok: false,
-      reason: "Codexの直近ターンから対象の回答を見つけられませんでした。",
-    };
-  }
   if (matchedIndices.length > 1) {
     return {
       ok: false,
       reason: "Codexの直近ターンに同じ文面の回答が複数あり、1か所に特定できませんでした。",
+    };
+  }
+
+  // thread/inject_items で差し替えた直後のターンは thread/read の turns に現れず rollout JSONL のみに残るため、
+  // 2回目以降の連続 Rewrite は rollout JSONL の該当 response_item を直接差し替える。
+  if (latestTurn === undefined || matchedIndices.length === 0) {
+    if (rolloutPath !== undefined) {
+      return yield* rewriteCodexRolloutFile({
+        rolloutPath,
+        originalText: input.originalText,
+        rewrittenText: input.rewrittenText,
+      });
+    }
+    return {
+      ok: false,
+      reason:
+        latestTurn === undefined
+          ? "Codexの会話履歴に直近のターンが見つかりませんでした。"
+          : "Codexの直近ターンから対象の回答を見つけられませんでした。",
     };
   }
 

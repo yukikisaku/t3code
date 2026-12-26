@@ -1,4 +1,5 @@
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
+import { expandHomePath } from "@t3tools/provider-core/server/pathExpansion";
 import type { ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
   ForkRewriteAssistantResponseError,
@@ -14,7 +15,7 @@ import type {
   OrchestrationV2TurnItem,
 } from "@t3tools/contracts/orchestrationV2";
 import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
-import { CodexSettings } from "@t3tools/contracts/settings";
+import { ClaudeSettings, CodexSettings } from "@t3tools/contracts/settings";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
@@ -31,6 +32,11 @@ import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import * as ProjectStore from "../orchestration-v2/ProjectStore.ts";
 import * as ProviderSessionManager from "../orchestration-v2/ProviderSessionManager.ts";
 import * as ThreadCommandExecutor from "../orchestration-v2/ThreadCommandExecutor.ts";
+import { resolveClaudeSdkExecutablePath } from "../provider/Drivers/ClaudeExecutable.ts";
+import {
+  makeClaudeEnvironment,
+  mergeClaudeProcessEnvironment,
+} from "../provider/Drivers/ClaudeHome.ts";
 import * as Settings from "../serverSettings.ts";
 import * as ActiveRewriteTracker from "./ActiveRewriteTracker.ts";
 import * as AntigravityResponseRewrite from "./antigravityResponseRewrite.ts";
@@ -52,6 +58,7 @@ const CODEX_DRIVER = ProviderDriverKind.make("codex");
 const ANTIGRAVITY_DRIVER = ProviderDriverKind.make("antigravity");
 const DEV_REPLAY_INSTANCE_ID = ProviderInstanceId.make("devReplay");
 const isForkRewriteError = Schema.is(ForkRewriteAssistantResponseError);
+const decodeClaudeSettings = Schema.decodeUnknownEffect(ClaudeSettings);
 const decodeCodexSettings = Schema.decodeUnknownEffect(CodexSettings);
 
 type ProviderHistoryCommit = Effect.Effect<{
@@ -274,21 +281,40 @@ const make = Effect.gen(function* () {
 
             const cwd = yield* resolveThreadCwd(projection);
             const settings = yield* serverSettings.getSettings.pipe(Effect.option);
-            const instanceConfig =
+            const providerInstance =
               settings._tag === "Some"
-                ? (settings.value.providerInstances[providerThread.providerInstanceId]?.config as
-                    | Record<string, unknown>
-                    | undefined)
+                ? settings.value.providerInstances[providerThread.providerInstanceId]
                 : undefined;
-            const homePath =
-              typeof instanceConfig?.homePath === "string" &&
-              instanceConfig.homePath.trim().length > 0
-                ? instanceConfig.homePath.trim()
-                : undefined;
-            const claudeEnv: NodeJS.ProcessEnv = {
-              ...hostEnv,
-              ...(homePath ? { CLAUDE_CONFIG_DIR: homePath } : {}),
-            };
+            const rawClaudeConfig = providerInstance?.config ?? {};
+            const claudeSettings = yield* decodeClaudeSettings(rawClaudeConfig).pipe(
+              Effect.orElseSucceed(
+                () =>
+                  ({
+                    enabled: true,
+                    binaryPath: "claude",
+                    homePath: "",
+                    customModels: [],
+                    launchArgs: "",
+                  }) as unknown as ClaudeSettings,
+              ),
+            );
+            const baseClaudeEnv = yield* mergeClaudeProcessEnvironment(
+              claudeSettings,
+              providerInstance?.environment,
+              hostEnv,
+            ).pipe(
+              Effect.provideService(FileSystem.FileSystem, fileSystem),
+              Effect.provideService(Path.Path, path),
+            );
+            const claudeEnv = yield* makeClaudeEnvironment(claudeSettings, baseClaudeEnv).pipe(
+              Effect.provideService(Path.Path, path),
+            );
+            const configuredBinaryPath =
+              claudeSettings.binaryPath.trim().length > 0 ? claudeSettings.binaryPath : "claude";
+            const pathToClaudeCodeExecutable = yield* resolveClaudeSdkExecutablePath(
+              expandHomePath(configuredBinaryPath, hostHomeDir),
+              claudeEnv,
+            );
 
             yield* releaseLiveSession(providerThread);
 
@@ -304,6 +330,7 @@ const make = Effect.gen(function* () {
               model,
               cwd,
               environment: claudeEnv,
+              pathToClaudeCodeExecutable,
               homeDir: hostHomeDir,
               threadId: input.threadId,
               providerSessionId:
@@ -441,6 +468,7 @@ const make = Effect.gen(function* () {
                 originalText,
                 rewrittenText: finalText,
               }).pipe(
+                Effect.provideService(FileSystem.FileSystem, fileSystem),
                 Effect.map((replaceOutcome) =>
                   replaceOutcome.ok
                     ? { mode: "native" as const, needsFreshSession: false }

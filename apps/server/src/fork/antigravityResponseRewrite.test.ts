@@ -57,11 +57,13 @@ function makeFakeAntigravityRuntime(options: {
       },
     ] as never),
     getEvents: () => Stream.empty,
-    setModel: (modelId: string) =>
+    setModel: () => Effect.void,
+    // フォーク: 上流はモデルを setConfigOption("model", ...) で選ぶので、そこで受け取ったモデルを記録する
+    setConfigOption: (id: string, value: string | boolean) =>
       Effect.sync(() => {
-        options.capturedModels.push(modelId);
+        if (id === "model" && typeof value === "string") options.capturedModels.push(value);
+        return { configOptions: [] } as never;
       }),
-    setConfigOption: () => Effect.succeed({ configOptions: [] } as never),
     prompt: (input: {
       readonly prompt: ReadonlyArray<{ readonly type: string; readonly text?: string }>;
     }) =>
