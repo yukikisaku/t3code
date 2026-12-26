@@ -31,6 +31,7 @@ import { hiddenThreadKeys, NO_HIDDEN_THREADS } from "./threadTagFilter.ts";
 import { type EnvironmentCatalogState, enabledEnvironmentIds } from "./connections.ts";
 import type { EnvironmentConnectionPhase } from "../connection/presentation.ts";
 import type { EnvironmentShellState } from "./shell.ts";
+import { markSideChatParents, workingSideChatParents } from "./forkSideChatParents.ts";
 import {
   arrayElementsEqual,
   parseProjectRefCollectionKey,
@@ -583,6 +584,8 @@ export function createEnvironmentThreadShellAtoms(input: {
           return copy;
         });
       }
+      // フォーク: サイドチャットを持つ親に、最新のサイドチャットを持たせる。
+      threads = markSideChatParents(threads);
       // A family changes the list and its visibility filter together. Publish inside
       // the batch so subscribers never see new children with the old hidden keys.
       Atom.batch(() => get.setSelf(threads));
@@ -608,6 +611,14 @@ export function createEnvironmentThreadShellAtoms(input: {
           next ??= new Set();
           next.add(threadKey(parent));
         }
+      }
+      // フォーク: 作業中のサイドチャットの親も、ここに入れて Working にする。
+      for (const parent of workingSideChatParents(
+        environmentId,
+        get(environmentThreadsAtom(environmentId)),
+        delegatedChildIsWorking,
+      )) {
+        (next ??= new Set()).add(threadKey(parent));
       }
     }
     if (next === undefined) {
