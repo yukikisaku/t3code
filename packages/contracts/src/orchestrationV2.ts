@@ -1434,6 +1434,8 @@ export const OrchestrationV2ProviderThreadNativeMetadata = Schema.Struct({
       runtimeInstructions: Schema.optional(Schema.String),
     }),
   ),
+  // フォーク: 履歴の直接差し替えに失敗したとき次のターンで安全に引き継ぐ
+  forkRewriteNeedsFreshSession: Schema.optional(Schema.Boolean),
 });
 export type OrchestrationV2ProviderThreadNativeMetadata =
   typeof OrchestrationV2ProviderThreadNativeMetadata.Type;

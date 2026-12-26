@@ -43,6 +43,9 @@ export function AssistantSelectionToolbar({
   getShortcutContext,
   onAskInSideChat,
   readFromHere,
+  // フォーク: 直近ターンの回答選択時に Rewrite を Cite の隣へ表示する
+  rewritableMessageId,
+  onRewriteSelection,
 }: {
   viewport: HTMLElement | null;
   isWorking: boolean;
@@ -56,6 +59,10 @@ export function AssistantSelectionToolbar({
     readonly canRead: (messageId: MessageId) => boolean;
     readonly read: (messageId: MessageId, node: Node, offset: number) => void;
   };
+  rewritableMessageId?: MessageId | null;
+  onRewriteSelection?:
+    | ((citation: AssistantCitation, sourceAnchor: AssistantCitationSourceAnchor) => void)
+    | undefined;
 }) {
   const [selection, setSelection] = useState<{
     citation: AssistantCitation;
@@ -254,7 +261,19 @@ export function AssistantSelectionToolbar({
     view.getSelection()?.removeAllRanges();
     dismiss();
   };
-  if (!onCite && !onAskInSideChat && !readable) return null;
+  // フォーク: 古いターンや実行中の回答を壊さないよう対象を直近ターンへ絞る
+  const canRewrite =
+    !tooLong &&
+    rewritableMessageId != null &&
+    messageId === rewritableMessageId &&
+    onRewriteSelection !== undefined;
+  const rewrite = () => {
+    if (!canRewrite) return;
+    onRewriteSelection(selection.citation, selection.sourceAnchor);
+    view.getSelection()?.removeAllRanges();
+    dismiss();
+  };
+  if (!onCite && !onAskInSideChat && !readable && !canRewrite) return null;
   return createPortal(
     <AssistantSelectionMenu
       ref={toolbarRef}
@@ -263,6 +282,8 @@ export function AssistantSelectionToolbar({
       onCite={onCite && cite}
       onAskInSideChat={onAskInSideChat && askInSideChat}
       onRead={readable ? read : undefined}
+      // フォーク: 古いターンや実行中の回答を壊さないよう、直近ターンの回答を選んだときだけ書き直しボタンを出す
+      onRewrite={canRewrite ? rewrite : undefined}
       dismiss={dismiss}
     />,
     portalContainer ?? document.body,

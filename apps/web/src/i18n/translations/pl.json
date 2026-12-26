@@ -13953,5 +13953,18 @@
   "bb1270b2126e33f3": ["W środowiskach: ", ["count"]],
   "7411bdeb7cecff5d": ["Wylogować wszystkich pozostałych klientów na ", ["environment"], "?"],
   "a3ba97233cdeb61c": ["Wylogować wszystkich pozostałych klientów w środowiskach (", ["count"], ")?"],
-  "5effc6199cade99e": ["Połączenia z innych komputerów przestaną działać: ", ["machines"], "."]
+  "5effc6199cade99e": ["Połączenia z innych komputerów przestaną działać: ", ["machines"], "."],
+  "3b1430c0a7ead884": "Rewrite selected text",
+  "ed8a427a655b8893": "Rewrite",
+  "d9dd1bb05042fa11": "Rewriting…",
+  "9a7c134d631a1f28": "Rewrite this response",
+  "198bfdca5eb453e1": "Rewrite this response",
+  "b287f5dae1456520": "Rewrite instruction",
+  "3492955d68abc860": "Add an optional rewrite instruction...",
+  "e417b2801e7776cd": ["Instructions can contain up to", " ", { "i": 1, "v": "v" }, " characters."],
+  "006decd1d64a45a0": "Rewrite",
+  "14488bc6a66f1688": "Could not rewrite this response.",
+  "b7a8682ddb511d67": "Rewrite failed",
+  "1d84957d8ba3ef61": "Rewrote using fallback mode",
+  "78ced814fb2db052": "Provider-specific history replacement was unavailable, so the next turn will start a fresh session with the updated history."
 }
