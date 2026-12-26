@@ -75,8 +75,10 @@ import * as FeedbackStore from "../feedback/FeedbackStore.ts";
 import * as WorkspaceFolders from "../workspace/WorkspaceFolders.ts";
 import * as AgentSourceControlEnvironment from "../sourceControl/AgentSourceControlEnvironment.ts";
 import * as TaskFolderStore from "../workspace/TaskFolderStore.ts";
-// フォーク: 回答の書き直し（Rewrite）サービスと Claude クエリランナー
+// フォーク: 回答の書き直し（Rewrite）サービスと各プロバイダーランナー
 import * as ClaudeAdapter from "./Adapters/ClaudeAdapter.ts";
+import * as CodexAdapterSupport from "./Adapters/CodexAdapterSupport.ts";
+import { AntigravityRewriteRuntimeFactory } from "../fork/antigravityResponseRewrite.ts";
 import { ResponseRewriteService } from "../fork/ResponseRewriteService.ts";
 
 export const layerEventInfrastructure = Layer.mergeAll(
@@ -468,6 +470,8 @@ export const layerProduction = Layer.mergeAll(
         layerProviderSessionManagerProvided,
         IdAllocator.layer,
         ClaudeAdapter.layerQueryRunner,
+        CodexAdapterSupport.layerAppServerClientFactory,
+        AntigravityRewriteRuntimeFactory.layer,
       ).pipe(Layer.provideMerge(ProjectionStore.layer)),
     ),
   ),
