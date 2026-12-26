@@ -20,6 +20,30 @@ export const REWRITE_RESPONSE_JSON_SCHEMA = {
   additionalProperties: false,
 } as const;
 
+export function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+export function parseRewrittenTextFromJson(raw: string): string | null {
+  const trimmed = raw.trim();
+  if (trimmed.length === 0) return null;
+  const tryParse = (candidate: string): string | null => {
+    try {
+      const parsed = JSON.parse(candidate);
+      if (isRecord(parsed) && typeof parsed.rewrittenText === "string") {
+        return parsed.rewrittenText;
+      }
+    } catch {
+      return null;
+    }
+    return null;
+  };
+  const direct = tryParse(trimmed);
+  if (direct !== null) return direct;
+  const fencedMatch = /```(?:json)?\s*([\s\S]*?)\s*```/i.exec(trimmed);
+  return fencedMatch?.[1] ? tryParse(fencedMatch[1].trim()) : null;
+}
+
 export function resolveRewriteInstruction(
   instruction: string | undefined,
   selection: RewriteSelectionRange | undefined,

@@ -109,6 +109,14 @@ function makeFakeCodexClient(options: {
             },
           };
         }
+        if (method === "thread/resume") {
+          return {
+            thread: {
+              id: (payload as { readonly threadId: string }).threadId,
+              turns: [],
+            },
+          };
+        }
         if (method === "thread/revert") {
           return {
             thread: {
@@ -169,7 +177,7 @@ describe("codexResponseRewrite", () => {
   );
 
   it.effect(
-    "calls thread/revert before thread/inject_items, preserving tool calls and outputs while replacing only the final assistant response",
+    "calls thread/resume before thread/revert and thread/inject_items, preserving tool calls and outputs while replacing only the final assistant response",
     () =>
       Effect.gen(function* () {
         const originalText = "元の回答です。";
@@ -224,15 +232,20 @@ describe("codexResponseRewrite", () => {
         expect(outcome).toEqual({ ok: true });
         expect(calls.map((call) => call.method)).toEqual([
           "thread/read",
+          "thread/resume",
           "thread/revert",
           "thread/inject_items",
         ]);
         expect(calls[1]?.payload).toEqual({
           threadId: "codex-thread-1",
+          excludeTurns: true,
+        });
+        expect(calls[2]?.payload).toEqual({
+          threadId: "codex-thread-1",
           beforeTurnId: "turn-1",
         });
 
-        const injectPayload = calls[2]?.payload as {
+        const injectPayload = calls[3]?.payload as {
           readonly threadId: string;
           readonly items: ReadonlyArray<Record<string, unknown>>;
         };

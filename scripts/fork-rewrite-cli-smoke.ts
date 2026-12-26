@@ -377,7 +377,18 @@ async function smokeCodex(): Promise<{ readonly ok: boolean; readonly detail: st
     const userPrompt = `次の合言葉だけをそのまま1行で出力してください。余計な説明は書かないでください: ${originalMarker}`;
     await runTurn(userPrompt);
 
-    await client.request("thread/rollback", { threadId, numTurns: 1 });
+    const readResponse = (await client.request("thread/read", {
+      threadId,
+      includeTurns: true,
+    })) as { thread?: { turns?: ReadonlyArray<{ id?: string }> } };
+    const turns = readResponse.thread?.turns ?? [];
+    const latestTurnId = turns[turns.length - 1]?.id;
+    if (!latestTurnId) {
+      return { ok: false, detail: "Codex thread/read から直近ターンの id を取得できませんでした" };
+    }
+
+    await client.request("thread/resume", { threadId, excludeTurns: true });
+    await client.request("thread/revert", { threadId, beforeTurnId: latestTurnId });
     await client.request("thread/inject_items", {
       threadId,
       items: [

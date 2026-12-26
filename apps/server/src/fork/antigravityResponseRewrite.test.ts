@@ -8,9 +8,9 @@ import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 import * as Stream from "effect/Stream";
 import { describe, expect } from "vite-plus/test";
+import * as AntigravityResponseRewrite from "./antigravityResponseRewrite.ts";
 import {
   type AntigravityRewriteRuntime,
-  type AntigravityRewriteRuntimeFactoryShape,
   runAntigravityOneShotRewrite,
 } from "./antigravityResponseRewrite.ts";
 
@@ -135,21 +135,22 @@ describe("antigravityResponseRewrite", () => {
 
           const capturedPrompts: Array<string> = [];
           const capturedModels: Array<string> = [];
-          const runtimeFactory: AntigravityRewriteRuntimeFactoryShape = {
-            open: () =>
-              Effect.succeed({
-                profileDirectory,
-                runtime: makeFakeAntigravityRuntime({
-                  chunks: [
-                    "```json\n",
-                    JSON.stringify({ rewrittenText: "最初の文。詳しく直した部分。最後の文。" }),
-                    "\n```",
-                  ],
-                  capturedPrompts,
-                  capturedModels,
+          const runtimeFactory: AntigravityResponseRewrite.AntigravityRewriteRuntimeFactory["Service"] =
+            {
+              open: () =>
+                Effect.succeed({
+                  profileDirectory,
+                  runtime: makeFakeAntigravityRuntime({
+                    chunks: [
+                      "```json\n",
+                      JSON.stringify({ rewrittenText: "最初の文。詳しく直した部分。最後の文。" }),
+                      "\n```",
+                    ],
+                    capturedPrompts,
+                    capturedModels,
+                  }),
                 }),
-              }),
-          };
+            };
 
           const rewritten = yield* runAntigravityOneShotRewrite({
             runtimeFactory,
@@ -185,18 +186,19 @@ describe("antigravityResponseRewrite", () => {
         const profileDirectory = yield* fs.makeTempDirectoryScoped({
           prefix: "t3-agy-rewrite-tool-",
         });
-        const runtimeFactory: AntigravityRewriteRuntimeFactoryShape = {
-          open: () =>
-            Effect.succeed({
-              profileDirectory,
-              runtime: makeFakeAntigravityRuntime({
-                chunks: [JSON.stringify({ rewrittenText: "should not be used" })],
-                triggerToolCall: true,
-                capturedPrompts: [],
-                capturedModels: [],
+        const runtimeFactory: AntigravityResponseRewrite.AntigravityRewriteRuntimeFactory["Service"] =
+          {
+            open: () =>
+              Effect.succeed({
+                profileDirectory,
+                runtime: makeFakeAntigravityRuntime({
+                  chunks: [JSON.stringify({ rewrittenText: "should not be used" })],
+                  triggerToolCall: true,
+                  capturedPrompts: [],
+                  capturedModels: [],
+                }),
               }),
-            }),
-        };
+          };
 
         const exit = yield* Effect.result(
           runAntigravityOneShotRewrite({
