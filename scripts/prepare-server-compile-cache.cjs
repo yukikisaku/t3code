@@ -15,6 +15,12 @@ module.exports = async ({ appOutDir, electronPlatformName, arch, packager }) => 
     console.log("[server-compile-cache] Skipping untrusted bundle");
     return;
   }
+  // フォーク: 公式の Windows 版は Linux でパッケージするのでキャッシュを持たない。手元の Windows で
+  // ビルドしても同じ中身にする（キャッシュの数百ファイルで Windows のファイル数の上限を超える）。
+  if (electronPlatformName === "win32") {
+    console.log("[server-compile-cache] Skipping Windows target");
+    return;
+  }
   const targetArch = ["ia32", "x64", "armv7l", "arm64", "universal"][arch];
   const runsWithRosetta =
     electronPlatformName === "darwin" &&
